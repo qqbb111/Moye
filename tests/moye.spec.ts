@@ -1501,7 +1501,8 @@ test('引用内原生输入法多轮组合不重复提交，输入期间不被�
       for (const text of updates) await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
       await cdp.send('Input.insertText', { text: value }); expected += value; await expect.poll(() => content(page)).toBe(expected);
     }
-    await expect.poll(() => fs.readFile(path.join(profile, 'recovery/workspace.json'), 'utf8').then(JSON.parse).then(snapshot => snapshot.documents[0].content)).toBe(expected);
+    const id = await page.evaluate(async () => (await window.moye.bootstrap()).activeId);
+    await expect.poll(() => fs.readFile(path.join(profile, 'recovery/workspace.json'), 'utf8').then(JSON.parse).then(snapshot => snapshot.documents.find((document: { id: string }) => document.id === id)?.content)).toBe(expected);
     expect(errors).toEqual([]);
   } finally { await application.close(); }
 });
