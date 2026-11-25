@@ -195,6 +195,11 @@ dialog:focus-visible { outline: none; }
 .markdown-editor .cm-content :focus:not(.cm-content) *::selection {
   background-color: var(--widget-selection) !important;
 }
+/* Nested CodeMirror editors draw their own selection; hide the outer editor's native Highlight. */
+.markdown-editor .cm-content .cm-content:focus::selection,
+.markdown-editor .cm-content .cm-content:focus *::selection {
+  background-color: transparent !important;
+}
 
 @supports (appearance: base-select) and selector(::picker(select)) {
   dialog select, dialog select::picker(select) { appearance: base-select; }

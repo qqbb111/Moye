@@ -2792,6 +2792,44 @@ test('粘贴图片后立即退出也会等待附件写入并恢复', async () =>
   } finally { await app.application.close(); }
 });
 
+test('代码块原生选区不叠加系统蓝，源码和表格选区保持主题与复制', async ({}, testInfo) => {
+  test.setTimeout(90000);
+  const { application, page } = await launch();
+  const code = '// 代码选区检查\nconst text = "复制内容";\nif (text.length > 0) {\n  console.log(text);\n}';
+  const raw = `正文选区保持主题。\n\n\`\`\`javascript\n${code}\n\`\`\`\n\n| 标题 |\n| --- |\n| 表格选区保持主题 |`;
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1250, height: 950 }); window.show(); window.focus(); });
+    for (const theme of ['light', 'dark', 'workbuddy', 'copilot', 'transparent']) {
+      await execute(page, theme); await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await setContent(page, raw);
+      const field = current(page).locator('.code-content .cm-content'); await field.click();
+      const endpoints = await field.locator('.cm-line').evaluateAll(lines => {
+        const bounds = (line: Element) => { const range = document.createRange(); range.selectNodeContents(line); const box = range.getBoundingClientRect(); return { left: box.left, right: box.right, y: box.top + box.height / 2 }; };
+        return { first: bounds(lines[0]), last: bounds(lines.at(-1)!) };
+      });
+      await page.mouse.move(endpoints.first.left + .1, endpoints.first.y); await page.mouse.down();
+      await page.mouse.move(endpoints.last.right - .1, endpoints.last.y, { steps: 12 }); await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(code);
+      await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe(code);
+      const png = await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64'));
+      await fs.writeFile(testInfo.outputPath(`native-selection-${theme}.png`), Buffer.from(png, 'base64'));
+      const nativeColors = await field.evaluate(field => [field, ...field.querySelectorAll('.cm-line, .cm-line span')].map(element => getComputedStyle(element, '::selection').backgroundColor));
+      expect(nativeColors.every(color => color === 'rgba(0, 0, 0, 0)')).toBe(true);
+      await execute(page, 'toggle-source');
+      await page.evaluate(() => { const e = (window as any).__editor.active(); e.view.dispatch({ selection: { anchor: 0, head: 11 } }); e.focus(); });
+      expect(await current(page).locator('.markdown-editor > .cm-scroller > .cm-content > .cm-line').first().evaluate(line => getComputedStyle(line, '::selection').backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+      await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw.slice(0, 11));
+      await execute(page, 'toggle-source');
+      const cell = current(page).locator('td').first(); await cell.click();
+      await cell.evaluate(cell => { const selection = window.getSelection()!; const range = document.createRange(); range.selectNodeContents(cell); selection.removeAllRanges(); selection.addRange(range); });
+      const selectionColor = await cell.evaluate(cell => { const token = getComputedStyle(cell).getPropertyValue('--widget-selection').trim(); const probe = document.createElement('span'); probe.style.color = token; cell.append(probe); const expected = getComputedStyle(probe).color; probe.remove(); return { actual: getComputedStyle(cell, '::selection').backgroundColor, expected }; });
+      expect(selectionColor.actual).toBe(selectionColor.expected);
+      await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe('表格选区保持主题');
+      expect(await content(page)).toBe(raw);
+    }
+  } finally { await application.close(); }
+});
+
 test('旧版内嵌图片可整理为附件，编码不计字数且恢复后仍可显示', async () => {
   let app = await launch(); const encoded = (await fs.readFile(path.join(root, 'assets/moye.png'))).toString('base64');
   try {
