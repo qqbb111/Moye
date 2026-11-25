@@ -88,6 +88,7 @@ const hangingCodeIndent = EditorView.decorations.compute(['doc'], state => {
   return Decoration.set(ranges);
 });
 type Context = { node: MarkdownNode; from: number; to: number; source: string; host: Host; signature?: string };
+type BlockLayout = { height: number };
 const widgetEditors = new WeakMap<HTMLElement, EditorView>();
 function widgetAt(view: EditorView, position: number) {
   return [...view.contentDOM.querySelectorAll<HTMLElement>('.md-block')].find(root => Number(root.dataset.from) <= position && position <= Number(root.dataset.to));
@@ -240,7 +241,8 @@ class TaskWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 class BlockWidget extends WidgetType {
-  constructor(readonly context: Context, readonly kind: string) { super(); }
+  constructor(readonly context: Context, readonly kind: string, readonly layout: BlockLayout = { height: -1 }) { super(); }
+  get estimatedHeight() { return this.layout.height; }
   eq(other: BlockWidget) { return this.kind === other.kind && this.context.signature === other.context.signature && this.context.source === other.context.source && this.context.from === other.context.from && this.context.host.id === other.context.host.id; }
   toDOM(view: EditorView) {
     const root = document.createElement('div'); root.className = `md-block md-${this.kind}`; (root as any).context = this.context;
@@ -260,7 +262,15 @@ class BlockWidget extends WidgetType {
     else { const pre = document.createElement('pre'); pre.textContent = this.context.source; root.append(pre); }
     if (!['code', 'table', 'math', 'toc'].includes(this.kind)) root.ondblclick = () => { const ctx: Context = (root as any).context; view.dispatch({ selection: { anchor: ctx.from + 1 } }); view.focus(); };
     const frame = document.createElement('div'); frame.className = 'md-widget'; frame.append(root);
-    const observer = new ResizeObserver(() => view.requestMeasure()); observer.observe(root);
+    (frame as any).blockLayout = this.layout;
+    const observer = new ResizeObserver(entries => {
+      const height = entries[0]?.borderBoxSize[0]?.blockSize;
+      const layout = (frame as any).blockLayout as BlockLayout;
+      if (Number.isFinite(height) && height > 0 && height !== layout.height) {
+        layout.height = height;
+        view.requestMeasure();
+      }
+    }); observer.observe(frame, { box: 'border-box' });
     (frame as any).disposeMeasure = () => observer.disconnect();
     root.addEventListener('load', () => view.requestMeasure(), true);
     root.addEventListener('error', () => view.requestMeasure(), true);
@@ -290,7 +300,9 @@ class BlockWidget extends WidgetType {
       const fence = /^\s*(`{3,}|~{3,})/.exec(current.source)?.[1] ?? '```';
       const closing = fence[0].repeat(Math.max(fence.length, ...[...value.matchAll(new RegExp(`${fence[0]}+`, 'g'))].map(match => match[0].length + 1)));
       const replacement = `${closing}${language.value.trim()}\n${value}\n${closing}`;
-      outer.dispatch({ changes: { from: current.from, to: current.to, insert: replacement } });
+      // Preserve viewport anchors inside long code blocks instead of replacing their whole range.
+      const changes = textEdits(current.source, replacement).map(change => ({ ...change, from: change.from + current.from, to: change.to + current.from }));
+      if (changes.length) outer.dispatch({ changes });
     };
     const languageConfig = new Compartment(); const gutterConfig = new Compartment(); let numbered = !!ctx.host.workbuddy?.();
     let github: ReturnType<typeof attachGithubHighlighting>;
@@ -451,6 +463,9 @@ class BlockWidget extends WidgetType {
   updateDOM(frame: HTMLElement) {
     const root = frame.firstElementChild as HTMLElement;
     if (!['code', 'table', 'math'].includes(this.kind) || !root.classList.contains(`md-${this.kind}`)) return false;
+    const previousLayout = (frame as any).blockLayout as BlockLayout;
+    if (this.layout.height < 0 && previousLayout?.height > 0) this.layout.height = previousLayout.height;
+    (frame as any).blockLayout = this.layout;
     (root as any).context = this.context; root.dataset.from = String(this.context.from); root.dataset.to = String(this.context.to);
     if (this.kind === 'code') { (root as any).syncCode(this.context.node.value ?? ''); (root as any).syncDiagram?.(this.context.node.value ?? ''); (root as any).syncLanguage?.(this.context.node.lang ?? ''); const input = root.querySelector('input')!; if (document.activeElement !== input) input.value = this.context.node.lang ?? ''; if (root.classList.contains('md-diagram') !== (this.context.node.lang === 'mermaid')) return false; }
     if (this.kind === 'table') (root as any).syncTable(this.context);
@@ -460,7 +475,7 @@ class BlockWidget extends WidgetType {
   destroy(frame: HTMLElement) { (frame as any).disposeMeasure?.(); const root = frame.firstElementChild as HTMLElement; (root as any).diagramDispose?.(); (root as any).disposeGithub?.(); widgetEditors.get(root)?.destroy(); }
   ignoreEvent() { return true; }
 }
-function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host): DecorationSet {
+function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, layouts?: ReadonlyMap<string, BlockLayout>): DecorationSet {
   if (state.field(sourceField)) return Decoration.none;
   const source = state.doc.toString(); const ranges: ReturnType<Decoration['range']>[] = [];
   const definitions = new Map<string, string>(); const footnotes = new Map<string, string>();
@@ -477,7 +492,7 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host): 
   const line = (from: number, cls: string, attributes?: Record<string, string>) => ranges.push(Decoration.line({ class: cls, attributes }).range(state.doc.lineAt(from).from));
   const block = (node: MarkdownNode, kind: string, always = false) => {
     const from = startOf(node), to = endOf(node); if (!always && active(from, to)) return false;
-    ranges.push(Decoration.replace({ block: true, widget: new BlockWidget({ node, from, to, source: source.slice(from, to), host, signature: kind === 'toc' ? JSON.stringify(headings(source)) : undefined }, kind) }).range(from, to)); return true;
+    ranges.push(Decoration.replace({ block: true, widget: new BlockWidget({ node, from, to, source: source.slice(from, to), host, signature: kind === 'toc' ? JSON.stringify(headings(source)) : undefined }, kind, layouts?.get(`${from}:${to}:${kind}`)) }).range(from, to)); return true;
   };
   const visit = (node: MarkdownNode, parent?: MarkdownNode) => {
     const from = startOf(node), to = endOf(node); const raw = source.slice(from, to);
@@ -832,7 +847,19 @@ export class MarkdownEditor {
       create(state) { const ast = parseMarkdown(state.doc.toString()); return { ast, decorations: previewDecorations(state, ast, host) }; },
       update(value, transaction) { if (transaction.state.field(compositionField)) return { ast: value.ast, decorations: value.decorations.map(transaction.changes) };
         const ast = transaction.docChanged || transaction.startState.field(compositionField) ? parseMarkdown(transaction.state.doc.toString()) : value.ast;
-        if (transaction.docChanged || transaction.selection || transaction.effects.length) return { ast, decorations: previewDecorations(transaction.state, ast, host) }; return value; },
+        if (transaction.docChanged || transaction.selection || transaction.effects.length) {
+          // Keep measured block heights through edits. Falling back to one text line can
+          // move the virtual viewport away from a focused, multi-screen code editor.
+          const layouts = new Map<string, BlockLayout>();
+          value.decorations.between(0, transaction.startState.doc.length, (from, to, decoration) => {
+            const widget = decoration.spec.widget;
+            if (widget instanceof BlockWidget) for (const start of [-1, 1]) for (const end of [-1, 1]) {
+              const mappedFrom = transaction.changes.mapPos(from, start), mappedTo = transaction.changes.mapPos(to, end);
+              if (mappedFrom < mappedTo) layouts.set(`${mappedFrom}:${mappedTo}:${widget.kind}`, widget.layout);
+            }
+          });
+          return { ast, decorations: previewDecorations(transaction.state, ast, host, layouts) };
+        } return value; },
       provide: field => EditorView.decorations.from(field, value => value.decorations),
     });
     this.preview = preview;

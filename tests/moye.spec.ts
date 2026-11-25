@@ -1214,6 +1214,81 @@ test('Shiki 异步着色不打断代码组合输入、选区与撤销，换语�
   } finally { await application.close(); }
 });
 
+test('长代码块连续输入保留焦点和视口，不把后续文字写到正文末尾', async ({}, testInfo) => {
+  test.setTimeout(120000);
+  const { application, page } = await launch();
+  const blocks = Array.from({ length: 8 }, (_, block) => '```cpp\n' + Array.from({ length: 150 }, (_, line) => `int block_${block}_line_${line} = ${line};` + (line % 10 === 0 ? ' // ' + '长行注释与折行检查 '.repeat(18) : '')).join('\n') + '\n```');
+  const raw = blocks.join('\n\n') + '\n\n' + '代码之后的正文不能混入输入。\n\n'.repeat(70) + '文档最末尾';
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1180, height: 860 }); window.show(); window.focus(); });
+    for (const theme of ['light', 'workbuddy', 'transparent']) for (const wrap of [false, true]) {
+      await execute(page, theme); await page.evaluate(codeWrap => window.moye.updatePreferences({ codeWrap }), wrap);
+      await setContent(page, raw); await page.evaluate(() => document.fonts.ready);
+      let expected = raw;
+      for (const index of [0, 4]) {
+        await page.evaluate(() => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: view.state.doc.length } }); });
+        const marker = `int block_${index}_line_20 = 20;`, position = expected.indexOf('```cpp\nint block_' + index + '_line_0');
+        await page.evaluate(position => { const view = (window as any).__editor.active().view; view.dispatch({ effects: view.constructor.scrollIntoView(position, { y: 'start' }) }); }, position);
+        const block = current(page).locator(`.md-code[data-from="${position}"]`), field = block.locator('.code-content .cm-content');
+        await field.locator('.cm-line').filter({ hasText: marker }).click(); await page.keyboard.press('End');
+        await field.evaluate(field => {
+          const view = (window as any).__editor.active().view, inner = view.constructor.findFromDOM(field);
+          const cursor = inner.coordsAtPos(inner.state.selection.main.head), bounds = view.scrollDOM.getBoundingClientRect();
+          view.scrollDOM.scrollTop += cursor.top - bounds.top - bounds.height * .4;
+          view.requestMeasure();
+        });
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const before = await field.evaluate(field => {
+          const view = (window as any).__editor.active().view, inner = view.constructor.findFromDOM(field);
+          (window as any).__heldCodeRoot = field.closest('.md-code');
+          return { head: inner.state.selection.main.head, scroll: view.scrollDOM.scrollTop };
+        });
+        const insertion = expected.indexOf('\n', position) + 1 + before.head;
+        await page.keyboard.type('HELLO_WORLD', { delay: 12 }); await page.keyboard.press('Enter');
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 });
+        await cdp.send('Input.insertText', { text: '中文' }); await cdp.detach();
+        expected = expected.slice(0, insertion) + 'HELLO_WORLD\n中文' + expected.slice(insertion);
+        await expect.poll(() => content(page)).toBe(expected);
+        await expect(field).toBeFocused();
+        expect(await page.evaluate(() => (window as any).__heldCodeRoot.isConnected)).toBe(true);
+        expect(await field.evaluate(field => (window as any).__editor.active().view.constructor.findFromDOM(field).state.selection.main.head)).toBe(before.head + 'HELLO_WORLD\n中文'.length);
+        await expect.poll(() => page.evaluate(top => Math.abs((window as any).__editor.active().view.scrollDOM.scrollTop - top), before.scroll)).toBeLessThan(2);
+        await page.keyboard.insertText('继续'); expected = expected.slice(0, insertion + 'HELLO_WORLD\n中文'.length) + '继续' + expected.slice(insertion + 'HELLO_WORLD\n中文'.length);
+        await expect.poll(() => content(page)).toBe(expected); await expect(field).toBeFocused();
+        await page.keyboard.press('Control+z'); await page.keyboard.press('Control+Shift+z'); await expect.poll(() => content(page)).toBe(expected);
+        if (theme === 'light' && !wrap && index === 0) {
+          const height = (await field.boundingBox())!.height;
+          await block.getByRole('button', { name: '代码自动换行', exact: true }).click();
+          await expect.poll(async () => (await field.boundingBox())!.height - height).toBeGreaterThan(20);
+          const head = await field.evaluate(field => (window as any).__editor.active().view.constructor.findFromDOM(field).state.selection.main.head);
+          await page.keyboard.insertText('折行后继续');
+          const at = expected.indexOf('\n', position) + 1 + head;
+          expected = expected.slice(0, at) + '折行后继续' + expected.slice(at);
+          await expect.poll(() => content(page)).toBe(expected); await expect(field).toBeFocused();
+          expect(await page.evaluate(() => (window as any).__heldCodeRoot.isConnected)).toBe(true);
+          await block.getByRole('button', { name: '代码自动换行', exact: true }).click();
+        }
+        if (theme === 'light' && !wrap && index === 0) await page.screenshot({ path: testInfo.outputPath('long-code-focus.png') });
+      }
+    }
+  } finally { await application.close(); }
+});
+
+test('长表格末尾续行保留新增单元格焦点及后续正文', async () => {
+  const { application, page } = await launch();
+  try {
+    const raw = '| 标题 |\n| --- |\n' + Array.from({ length: 150 }, (_, line) => `| 原有第 ${line} 行 |`).join('\n') + '\n\n' + '后续正文不能混入表格输入。\n\n'.repeat(40) + '文档最末尾';
+    await setContent(page, raw);
+    await page.evaluate(() => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: view.state.doc.length }, effects: view.constructor.scrollIntoView(0, { y: 'start' }) }); });
+    const last = current(page).locator('.md-table td').last(); await last.click();
+    await page.keyboard.press('Tab');
+    const added = current(page).locator('.md-table td').last(); await expect(added).toBeFocused();
+    await page.keyboard.insertText('新行内容'); await expect(added).toHaveText('新行内容'); await expect(added).toBeFocused();
+    expect(await content(page)).toBe(raw.replace('| 原有第 149 行 |', '| 原有第 149 行 |\n| 新行内容 |'));
+  } finally { await application.close(); }
+});
+
 test('长代码可横向滚动或悬挂折行，切换不改原文和撤销并在重启后恢复', async () => {
   let app = await launch(); const code = 'void build(int n) {\n    for (int i = 1; i <= n; ++i) dfn[i] = scc[i] = szc[i] = in[i] = vis[i] = 0, graph[i].clear(), reverse_graph[i].clear();\n}'; const raw = `# 算法笔记\n\n\`\`\`cpp\n${code}\n\`\`\`\n\n结尾`;
   try {
