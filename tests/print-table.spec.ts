@@ -14,7 +14,10 @@ const test = base.extend<{ desktop: { application: ElectronApplication; page: Pa
     let application: ElectronApplication | undefined;
     try {
       application = await electron.launch({ executablePath: process.env.MOYE_TEST_EXE ?? electronPath as unknown as string, args: process.env.MOYE_TEST_EXE ? [] : ['.'], cwd: root, env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
-      const page = await application.firstWindow(); await page.locator('.editor-slot:not([hidden]) .markdown-editor').waitFor();
+      const page = await application.firstWindow();
+      await page.locator('.editor-slot:not([hidden]) .markdown-editor, #empty:not([hidden])').first().waitFor();
+      if (!await page.locator('.editor-slot:not([hidden]) .markdown-editor').count()) await page.evaluate(() => window.moye.newDocument());
+      await page.locator('.editor-slot:not([hidden]) .markdown-editor').waitFor();
       const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1250, height: 900 }); window.show(); window.focus(); });
       await use({ application, page });
     } finally {

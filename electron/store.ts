@@ -144,6 +144,7 @@ export class DocumentStore {
     let migratedImages = false;
     this.recent = Array.isArray(snapshot.recent) ? snapshot.recent.filter(x => typeof x === 'string').slice(0, 12) : [];
     for (const item of snapshot.documents) {
+      if (item.path === null && item.content === '') continue;
       const document: DocumentRecord = { ...item, dirty: item.content !== item.savedContent || (!item.path && item.content.length > 0), status: item.path && item.content === item.savedContent ? 'saved' : 'draft', error: null, draftRevision: item.revision, draftSavedAt: item.draftSavedAt ?? Date.now() };
       if (document.path) {
         try {
@@ -168,6 +169,7 @@ export class DocumentStore {
     const owned = new Set<string>();
     for (const item of snapshot.windows) {
       const ids = item.documentIds.filter(id => this.documents.has(id) && !owned.has(id));
+      if (!ids.length) continue;
       ids.forEach(id => owned.add(id));
       this.windows.set(item.id, { id: item.id, documentIds: ids, activeId: ids.includes(item.activeId ?? '') ? item.activeId : ids[0] ?? null });
     }
@@ -397,7 +399,7 @@ export class DocumentStore {
       if (closedWindowId) {
         // Change ownership only after the closed-window state reaches disk.
         const removed = snapshot.windows.find(window => window.id === closedWindowId);
-        for (const document of snapshot.documents) if (document.path && !document.dirty && removed?.documentIds.includes(document.id)) removedIds.add(document.id);
+        for (const document of snapshot.documents) if (removed?.documentIds.includes(document.id) && (document.path && !document.dirty || document.path === null && document.content === '')) removedIds.add(document.id);
         snapshot.windows = snapshot.windows.filter(window => window.id !== closedWindowId);
         snapshot.documents = snapshot.documents.filter(document => !removedIds.has(document.id));
       }

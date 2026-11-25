@@ -35,17 +35,24 @@ test.afterEach(async () => {
   if (failures.length) throw new AggregateError(failures, '测试暂存清理失败');
 });
 
-async function launch(profile?: string, extraEnv: NodeJS.ProcessEnv = {}) {
+async function launch(profile?: string, extraEnv: NodeJS.ProcessEnv = {}, createDocument = true, launchArgs: string[] = []) {
   const directory = await testDirectory(); profile ??= path.join(directory, 'profile');
   const env: NodeJS.ProcessEnv = { ...process.env, MOYE_USER_DATA: profile, ...extraEnv, MOYE_TEST: '1' }; delete env.ELECTRON_RUN_AS_NODE;
   const executablePath = process.env.MOYE_TEST_EXE ?? electronPath as unknown as string;
-  const application = await electron.launch({ executablePath, args: process.env.MOYE_TEST_EXE ? [] : ['.'], cwd: root, env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
+  const application = await electron.launch({ executablePath, args: [...(process.env.MOYE_TEST_EXE ? [] : ['.']), ...launchArgs], cwd: root, env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
   applications.add(application);
   application.once('close', () => applications.delete(application));
-  const page = await application.firstWindow(); await page.locator('.editor-slot:not([hidden]) .markdown-editor').waitFor();
+  const page = await application.firstWindow();
+  await page.locator('.editor-slot:not([hidden]) .markdown-editor, #empty:not([hidden])').first().waitFor();
+  if (createDocument) await ensureDocument(page);
   return { application, page, directory, profile };
 }
 const current = (page: Page) => page.locator('.editor-slot:not([hidden])');
+async function ensureDocument(page: Page) {
+  await page.locator('.editor-slot:not([hidden]) .markdown-editor, #empty:not([hidden])').first().waitFor();
+  if (!await current(page).locator('.markdown-editor').count()) await page.evaluate(() => window.moye.newDocument());
+  await current(page).locator('.markdown-editor').waitFor();
+}
 async function setContent(page: Page, content: string) { await page.evaluate(content => (window as any).__editor.setContent(content), content); }
 async function content(page: Page) { return page.evaluate(() => (window as any).__editor.content()); }
 async function execute(page: Page, command: string) { await page.evaluate(command => (window as any).__editor.execute(command), command); }
@@ -196,7 +203,7 @@ test('文件菜单、目录进退、资源管理器、另存为和原位重命�
   } finally { await application.close(); }
 });
 
-test('启动、新建和打开后可立即输入，标签方向键可连续导航并保留各自正文', async () => {
+test('新建和打开后可立即输入，标签方向键可连续导航并保留各自正文', async () => {
   const { application, page, directory } = await launch();
   try {
     const native = await application.browserWindow(page); await native.evaluate(w => { w.show(); w.focus(); });
@@ -611,7 +618,7 @@ test('更新退出参数走正常保存流程，多窗口草稿在再次启动�
   try {
     await setContent(first.page, '更新之前第一份草稿');
     const secondPromise = first.application.waitForEvent('window'); await execute(first.page, 'new-window'); const second = await secondPromise;
-    await second.locator('.markdown-editor').waitFor(); await setContent(second, '第二个窗口尚未保存的内容');
+    await ensureDocument(second); await setContent(second, '第二个窗口尚未保存的内容');
     const nativeProcess = first.application.process();
     await requestUpdateQuit(first.profile);
     await expect.poll(() => nativeProcess.exitCode, { timeout: 20000 }).toBe(0);
@@ -629,7 +636,7 @@ test('恢复记录写入失败时保留原窗口，解除故障后退出并恢�
     const secondOpened = application.waitForEvent('window');
     await execute(page, 'new-window');
     const second = await secondOpened;
-    await second.locator('.markdown-editor').waitFor();
+    await ensureDocument(second);
     await application.evaluate(() => {
       const store = (globalThis as any).__moyeTest.store;
       const persist = store.persist.bind(store);
@@ -913,7 +920,7 @@ test('PDF 预览拒绝跨窗口保存与无效选项，过期排版结果和关�
     if (changed.ok) token = changed.previewId;
     expect(await application.evaluate(() => (globalThis as any).__pdfWindows)).toBe(beforeCache + 1);
     const invalid = await page.evaluate(({ id, html, options }) => window.moye.previewPdf(id, html, { ...options, codeFontPt: 0 }), { id, html, options }); expect(invalid.ok).toBe(false);
-    await execute(page, 'new-window'); await expect.poll(() => application.windows().length).toBe(2); const other = application.windows().find(window => window !== page)!; await other.locator('.markdown-editor').waitFor();
+    await execute(page, 'new-window'); await expect.poll(() => application.windows().length).toBe(2); const other = application.windows().find(window => window !== page)!; await ensureDocument(other);
     expect((await other.evaluate(token => window.moye.savePdf(token), token)).ok).toBe(false);
     expect((await other.evaluate(({ id, html, options }) => window.moye.previewPdf(id, html, options), { id, html, options })).ok).toBe(false);
     const broken = await page.evaluate(({ id, options }) => window.moye.previewPdf(id, '<html><head></head><body><img src="data:image/png;base64,bad"></body></html>', options), { id, options });
@@ -2346,18 +2353,95 @@ test('鼠标左右拖动标签保持当前编辑和撤销，重启恢复排序',
   } finally { await app.application.close(); }
 });
 
-test('任务栏重新启动和普通再次启动均创建新的独立空白窗口', async () => {
+test('任务栏新建窗口显示空态，普通再次启动唤回已有窗口', async () => {
   const { application, page, profile } = await launch();
   try {
     await setContent(page, '原窗口中不能丢失的草稿');
     const command = await application.evaluate(() => (globalThis as any).__moyeTest.relaunchCommand()); expect(command).toContain('--new-window'); expect(command).toContain('"');
     const env: NodeJS.ProcessEnv = { ...process.env, MOYE_USER_DATA: profile, MOYE_TEST: '1' }; delete env.ELECTRON_RUN_AS_NODE;
-    for (const flag of [['--new-window'], []]) {
-      const count = application.windows().length;
-      await promisify(execFile)(electronPath as unknown as string, ['.', ...flag], { cwd: root, env, windowsHide: true, timeout: 15000 });
-      await expect.poll(() => application.windows().length).toBe(count + 1);
-      const fresh = application.windows().at(-1)!; await fresh.locator('.markdown-editor').waitFor(); expect(await content(fresh)).toBe(''); expect(await content(page)).toBe('原窗口中不能丢失的草稿');
-      await setContent(fresh, `窗口 ${count + 1}`); expect(await content(page)).toBe('原窗口中不能丢失的草稿');
+    const executable = process.env.MOYE_TEST_EXE ?? electronPath as unknown as string;
+    const args = process.env.MOYE_TEST_EXE ? [] : ['.'];
+    const native = await application.browserWindow(page); await native.evaluate(window => window.hide());
+    await promisify(execFile)(executable, args, { cwd: root, env, windowsHide: true, timeout: 15000 });
+    await expect.poll(() => native.evaluate(window => window.isVisible() && window.isFocused())).toBe(true);
+    expect(application.windows()).toHaveLength(1);
+    expect(await content(page)).toBe('原窗口中不能丢失的草稿');
+    await promisify(execFile)(executable, [...args, '--new-window'], { cwd: root, env, windowsHide: true, timeout: 15000 });
+    await expect.poll(() => application.windows().length).toBe(2);
+    const fresh = application.windows().find(window => window !== page)!;
+    await expect(fresh.locator('#empty')).toBeVisible();
+    expect((await fresh.evaluate(() => window.moye.bootstrap())).documents).toEqual([]);
+    await fresh.getByRole('button', { name: '新建文档', exact: true }).click();
+    await setContent(fresh, '第二个窗口中不能丢失的草稿');
+    await promisify(execFile)(executable, args, { cwd: root, env, windowsHide: true, timeout: 15000 });
+    expect(application.windows()).toHaveLength(2);
+    expect(await content(fresh)).toBe('第二个窗口中不能丢失的草稿');
+    expect(await content(page)).toBe('原窗口中不能丢失的草稿');
+  } finally { await application.close(); }
+});
+
+test('空白启动和重启显示开始界面，不累积未命名草稿', async () => {
+  let instance = await launch(undefined, {}, false);
+  try {
+    for (let restart = 0; restart < 3; restart++) {
+      const { application, page, profile } = instance;
+      await expect(page.locator('#empty')).toBeVisible();
+      await expect(page.locator('#tabbar')).toBeHidden();
+      await expect(page).toHaveTitle('墨页 Moye');
+      expect((await page.evaluate(() => window.moye.bootstrap())).documents).toEqual([]);
+      await page.getByRole('button', { name: '新建文档', exact: true }).click();
+      await expect(page.locator('.tab.active')).toContainText('未命名 1');
+      await application.close();
+      instance = await launch(profile, {}, false);
+    }
+    const { application, page, directory } = instance;
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.show(); window.focus(); });
+    await page.evaluate(() => document.fonts.ready);
+    const png = await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64'));
+    await fs.writeFile(path.join(root, '.test-data', 'empty-startup.png'), Buffer.from(png, 'base64'));
+    await page.getByRole('button', { name: '新建文档', exact: true }).click();
+    await setContent(page, '已保存的笔记');
+    const file = path.join(directory, '保留的笔记.md'); await chooseSave(application, file); await execute(page, 'save');
+    await execute(page, 'new'); await setContent(page, '未保存但有内容的草稿');
+    await application.close(); instance = await launch(instance.profile, {}, false);
+    await expect.poll(async () => (await instance.page.evaluate(() => window.moye.bootstrap())).documents.map(document => document.content)).toEqual(['已保存的笔记', '未保存但有内容的草稿']);
+  } finally { await instance.application.close(); }
+});
+
+test('任务栏冷启动只有已关闭草稿时只显示一个开始窗口', async () => {
+  let instance = await launch();
+  try {
+    await setContent(instance.page, '已关闭但应保留在草稿里的内容');
+    await execute(instance.page, 'close-tab');
+    await instance.application.close();
+    instance = await launch(instance.profile, {}, false, ['--new-window']);
+    await expect(instance.page.locator('#empty')).toBeVisible();
+    expect(instance.application.windows()).toHaveLength(1);
+    const state = await instance.page.evaluate(() => window.moye.bootstrap());
+    expect(state.documents).toEqual([]);
+    expect(state.drafts.map(document => document.content)).toEqual(['已关闭但应保留在草稿里的内容']);
+  } finally { await instance.application.close(); }
+});
+
+test('跨窗口打开文件会显示并聚焦隐藏或最小化的所属窗口', async () => {
+  const { application, page, directory } = await launch();
+  try {
+    const file = path.join(directory, '已经打开的笔记.md');
+    await setContent(page, '这份文件属于原窗口，切换时不能丢失。');
+    await chooseSave(application, file); await execute(page, 'save');
+    const opened = application.waitForEvent('window'); await execute(page, 'new-window'); const other = await opened;
+    await expect(other.locator('#empty')).toBeVisible();
+    const owner = await application.browserWindow(page), source = await application.browserWindow(other);
+    await application.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, file);
+    for (const hidden of [true, false]) {
+      await owner.evaluate((window, hidden) => { if (hidden) window.hide(); else { window.show(); window.minimize(); } }, hidden);
+      await expect.poll(() => owner.evaluate((window, hidden) => hidden ? !window.isVisible() : window.isMinimized(), hidden)).toBe(true);
+      await source.evaluate(window => { window.show(); window.focus(); });
+      await execute(other, 'open');
+      await expect.poll(() => owner.evaluate(window => window.isVisible() && !window.isMinimized() && window.isFocused())).toBe(true);
+      await expect(page.locator('.tab.active')).toContainText('已经打开的笔记.md');
+      expect(await content(page)).toBe('这份文件属于原窗口，切换时不能丢失。');
+      expect((await other.evaluate(() => window.moye.bootstrap())).documents).toEqual([]);
     }
   } finally { await application.close(); }
 });

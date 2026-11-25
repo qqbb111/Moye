@@ -34,6 +34,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'moye-media', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 const windows = new Map<string, BrowserWindow>();
+const readyWindows = new WeakMap<BrowserWindow, Promise<void>>();
+let lastActiveWindowId: string | undefined;
 const deliveredRevisions = new Map<string, Map<string, number>>();
 const pdfPreviews = new PdfPreviews();
 const allowedClose = new Set<number>();
@@ -61,7 +63,14 @@ function workspaceChrome(id: string) {
 function rememberRevisions(id: string, view: Pick<WorkspaceUpdate, 'documents' | 'drafts'>) {
   deliveredRevisions.set(id, new Map([...view.documents, ...view.drafts].map(doc => [doc.id, doc.revision])));
 }
-function newBlankWindow() { const id = store.newWindow(); store.newDocument(id); return createWindow(id); }
+function newBlankWindow() { return createWindow(store.newWindow()); }
+async function revealWindow(window: BrowserWindow) {
+  await readyWindows.get(window);
+  if (window.isDestroyed()) throw new Error('这个窗口已经关闭，请重新打开文件。');
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
 function relaunchCommand() { return [process.execPath, ...(!app.isPackaged ? [app.getAppPath()] : [])].map(value => `"${value}"`).join(' ') + ' --new-window'; }
 
 function publish(edit?: Parameters<DocumentStore['onChanged']>[0]) {
@@ -129,6 +138,7 @@ function createWindow(id: string = store.newWindow()) {
     opacity: opacity < 1 ? opacity : undefined,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, spellcheck: false, backgroundThrottling: process.env.MOYE_TEST !== '1' } });
   windows.set(id, window);
+  readyWindows.set(window, new Promise(resolve => { window.once('ready-to-show', () => resolve()); window.once('closed', () => resolve()); }));
   window.on('closed', () => deliveredRevisions.delete(id));
   window.webContents.on('did-start-loading', () => deliveredRevisions.delete(id));
   window.on('maximize', () => publish()); window.on('unmaximize', () => publish());
@@ -137,7 +147,7 @@ function createWindow(id: string = store.newWindow()) {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.on('ready-to-show', () => { if (process.env.MOYE_TEST !== '1') window.show(); });
-  window.on('focus', () => { for (const documentId of store.windows.get(id)?.documentIds ?? []) void store.refreshFromDisk(documentId).catch(() => {}); });
+  window.on('focus', () => { lastActiveWindowId = id; for (const documentId of store.windows.get(id)?.documentIds ?? []) void store.refreshFromDisk(documentId).catch(() => {}); });
   window.on('close', event => {
     if (allowedClose.has(window.id) || quitting) return;
     event.preventDefault();
@@ -167,8 +177,11 @@ async function openFile(windowId: string, file: string) {
   const result = await store.openFile(windowId, file);
   if (previous && !previous.path && !previous.content && result.windowId === windowId && result.id !== previous.id) void store.closeDocument(windowId, previous.id).catch(() => { /* Persistence reports its own failure. */ });
   store.activate(result.windowId, result.id);
-  const target = windows.get(result.windowId)!; if (target.isMinimized()) target.restore(); target.focus();
-  if (result.windowId !== windowId) notify(windows.get(windowId)!, '这份文件已经在另一个窗口打开，已切换到那个窗口。');
+  const target = windows.get(result.windowId);
+  if (!target) throw new Error('这份文件所在的窗口已关闭，请重新打开文件。');
+  await revealWindow(target);
+  const source = windows.get(windowId);
+  if (result.windowId !== windowId && source) notify(source, '这份文件已经在另一个窗口打开，已切换到那个窗口。');
 }
 function registerIpc() {
   ipcMain.handle('update:portable', async (event, action: UpdateAction) => {
@@ -426,9 +439,10 @@ function handleLaunch(argv: string[], cwd: string) {
   if (argv.includes('--quit-for-update')) { app.quit(); return; }
   if (quitting || quitInProgress) return;
   const files = argv.filter(arg => /\.(md|markdown|mdown|mkd)$/i.test(arg));
-  const target = [...windows.keys()][0];
-  if (!files.length || argv.includes('--new-window') || !target) newBlankWindow();
-  if (files.length) { const destination = argv.includes('--new-window') || !target ? [...windows.keys()].at(-1)! : target; for (const file of files) void openFile(destination, path.resolve(cwd, file)).catch(error => notify(windows.get(destination)!, error.message)); }
+  let target = lastActiveWindowId && windows.has(lastActiveWindowId) ? lastActiveWindowId : [...windows.keys()][0];
+  if (argv.includes('--new-window') || !target) { newBlankWindow(); target = [...windows.keys()].at(-1)!; }
+  if (files.length) { for (const file of files) void openFile(target, path.resolve(cwd, file)).catch(error => { const window = windows.get(target); if (window) notify(window, error.message); }); }
+  else { const window = windows.get(target)!; void revealWindow(window).catch(error => notify(window, error.message)); }
 }
 if (!primaryInstance) app.quit();
 else {
@@ -444,9 +458,9 @@ else {
     await registerProtocols(); registerIpc(); installMenu();
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
-    if (!store.windows.size) { const id = store.newWindow(); store.newDocument(id); }
+    if (!store.windows.size) store.newWindow();
     for (const id of store.windows.keys()) createWindow(id);
-    if (process.argv.includes('--new-window') && [...store.documents.values()].some(doc => doc.path || doc.content)) newBlankWindow();
+    if (process.argv.includes('--new-window') && [...store.windows.values()].some(window => window.documentIds.length)) newBlankWindow();
     if (process.env.MOYE_TEST === '1') (globalThis as any).__moyeTest = { store, windows, openFile, createWindow, relaunchCommand, codeTheme, appId, appIconPath, repairWindowsShortcuts, pdfPreviews, setUpdateRequest: (request: typeof updateRequest) => { updateRequest = request; } };
     const target = process.argv.includes('--new-window') ? [...windows.keys()].at(-1)! : [...windows.keys()][0]; for (const file of initialFiles) await openFile(target, file).catch(error => notify(windows.get(target)!, error.message));
     launchReady = true; for (const request of queuedLaunches.splice(0)) handleLaunch(request.argv, request.cwd);

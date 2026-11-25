@@ -67,7 +67,7 @@ test('旧版首次升级默认启用 WorkBuddy，保留文档与保存设置，�
 test('拖动排序只接受当前窗口的完整标签集合，并持久化顺序和活动文档', async () => {
   const { store, windowId } = await setup();
   try {
-    const first = store.newDocument(windowId), second = store.newDocument(windowId), third = store.newDocument(windowId);
+    const first = store.newDocument(windowId, '第一份正文'), second = store.newDocument(windowId), third = store.newDocument(windowId, '第三份正文');
     store.update(windowId, second, '排序不能丢掉我的内容', 1); store.activate(windowId, second);
     const other = store.newDocument(store.newWindow());
     for (const invalid of [[first, second], [first, second, second], [first, second, other]]) assert.throws(() => store.reorderDocuments(windowId, invalid));
@@ -80,7 +80,7 @@ test('拖动排序只接受当前窗口的完整标签集合，并持久化顺�
 test('未命名草稿和窗口标签顺序可以在新进程中恢复', async () => {
   const { directory, store, windowId } = await setup();
   try {
-    const first = store.newDocument(windowId); const second = store.newDocument(windowId);
+    const first = store.newDocument(windowId); const second = store.newDocument(windowId, '第二份草稿正文');
     store.update(windowId, first, '# 中文草稿\n\n还没有命名。', 1); store.activate(windowId, first); await store.flush();
     const restored = new DocumentStore(path.join(directory, 'recovery')); await restored.initialize();
     try { const view = restored.view(windowId); assert.deepEqual(view.documents.map(doc => doc.id), [first, second]); assert.equal(view.activeId, first); assert.equal(view.documents[0].content, '# 中文草稿\n\n还没有命名。'); assert.equal(view.documents[0].dirty, true); } finally { restored.dispose(); }
@@ -103,6 +103,88 @@ test('重启后新建草稿沿用未命名编号，保留已关闭草稿的名�
     } finally { restored.dispose(); }
   } finally { store.dispose(); }
 });
+test('恢复时忽略空白未保存标签和无主空记录，保留正文、空白内容及已保存空文件', async () => {
+  const { store, directory, windowId } = await setup();
+  try {
+    const draft = store.newDocument(windowId, '真实草稿');
+    const whitespace = store.newDocument(windowId, ' \t\n');
+    const empty = store.newDocument(windowId);
+    const orphan = store.newDocument(windowId);
+    const file = path.join(directory, '空文件.md'); await fs.writeFile(file, '');
+    const saved = await store.openFile(windowId, file);
+    store.activate(windowId, empty); await store.flush();
+    const snapshot = JSON.parse(await fs.readFile(store.sessionPath, 'utf8'));
+    snapshot.windows[0].documentIds = snapshot.windows[0].documentIds.filter((id: string) => id !== orphan);
+    snapshot.documents.find((document: { id: string }) => document.id === orphan).title = '未命名 99';
+    await fs.writeFile(store.sessionPath, JSON.stringify(snapshot));
+    const restored = new DocumentStore(store.directory);
+    try {
+      await restored.initialize();
+      assert.deepEqual(restored.view(windowId).documents.map(document => document.id), [draft, whitespace, saved.id]);
+      assert.equal(restored.view(windowId).activeId, draft);
+      assert.equal(restored.documents.has(empty), false); assert.equal(restored.documents.has(orphan), false);
+      assert.equal(restored.documents.get(draft)?.content, '真实草稿');
+      assert.equal(restored.documents.get(whitespace)?.content, ' \t\n');
+      assert.equal(restored.documents.get(saved.id)?.path, file); assert.equal(restored.documents.get(saved.id)?.content, '');
+      const next = restored.newDocument(windowId); assert.equal(restored.documents.get(next)?.title, '未命名 3');
+    } finally { restored.dispose(); }
+  } finally { store.dispose(); }
+});
+test('恢复时不重建多个旧空窗口，新建时不延续空记录的编号', async () => {
+  const { store, windowId } = await setup();
+  try {
+    store.newDocument(windowId); store.newDocument(windowId);
+    store.newDocument(store.newWindow()); store.newWindow(); await store.flush();
+    const restored = new DocumentStore(store.directory);
+    try {
+      await restored.initialize();
+      assert.equal(restored.documents.size, 0); assert.equal(restored.windows.size, 0);
+      const emptyWindow = restored.newWindow();
+      assert.deepEqual(restored.view(emptyWindow).documents, []); assert.equal(restored.view(emptyWindow).activeId, null);
+      assert.deepEqual(restored.view(emptyWindow).drafts, []);
+      const next = restored.newDocument(emptyWindow); assert.equal(restored.documents.get(next)?.title, '未命名 1');
+    } finally { restored.dispose(); }
+  } finally { store.dispose(); }
+});
+test('恢复旧窗口时跳过空窗口，保留有正文窗口及已保存空文件窗口', async () => {
+  const { store, directory, windowId } = await setup();
+  try {
+    store.newDocument(windowId);
+    const populated = store.newWindow(); const draft = store.newDocument(populated, '需要恢复的正文');
+    store.newDocument(populated);
+    const empty = store.newWindow(); store.newDocument(empty);
+    const fileWindow = store.newWindow(); const file = path.join(directory, '保存过的空文件.md'); await fs.writeFile(file, '');
+    const saved = await store.openFile(fileWindow, file); await store.flush();
+    const restored = new DocumentStore(store.directory);
+    try {
+      await restored.initialize();
+      assert.deepEqual([...restored.windows.keys()], [populated, fileWindow]);
+      assert.deepEqual(restored.view(populated).documents.map(document => document.id), [draft]);
+      assert.equal(restored.view(populated).activeId, draft); assert.equal(restored.documents.get(draft)?.content, '需要恢复的正文');
+      assert.deepEqual(restored.view(fileWindow).documents.map(document => document.id), [saved.id]);
+      assert.equal(restored.view(fileWindow).activeId, saved.id); assert.equal(restored.documents.get(saved.id)?.content, '');
+    } finally { restored.dispose(); }
+  } finally { store.dispose(); }
+});
+test('关闭窗口只移除其空白未保存草稿，其他窗口和有内容草稿仍保留', async () => {
+  const { store, windowId } = await setup();
+  try {
+    const empty = store.newDocument(windowId);
+    const draft = store.newDocument(windowId, '关闭后的草稿');
+    const whitespace = store.newDocument(windowId, ' \n');
+    const remaining = store.newWindow(); const otherEmpty = store.newDocument(remaining);
+    await store.removeWindow(windowId);
+    assert.equal(store.documents.has(empty), false); assert.equal(store.owner(empty), undefined);
+    assert.equal(store.documents.has(otherEmpty), true); assert.equal(store.owner(otherEmpty), remaining);
+    assert.equal(store.documents.get(draft)?.content, '关闭后的草稿'); assert.equal(store.owner(draft), undefined);
+    assert.equal(store.documents.get(whitespace)?.content, ' \n');
+    assert.deepEqual(store.view(remaining).drafts.map(document => document.id), [draft, whitespace]);
+    const snapshot = JSON.parse(await fs.readFile(store.sessionPath, 'utf8'));
+    assert.equal(snapshot.documents.some((document: { id: string }) => document.id === empty), false);
+    assert.equal(snapshot.documents.some((document: { id: string }) => document.id === otherEmpty), true);
+  } finally { store.dispose(); }
+});
+
 test('关闭未命名标签保留草稿，恢复时仍然包含完整内容', async () => {
   const { store, windowId } = await setup();
   try { const id = store.newDocument(windowId); store.update(windowId, id, '未保存的灵感', 1); await store.closeDocument(windowId, id); assert.equal(store.view(windowId).documents.length, 0); assert.equal(store.view(windowId).drafts[0].content, '未保存的灵感'); store.restore(windowId, id); assert.equal(store.view(windowId).documents[0].content, '未保存的灵感'); } finally { store.dispose(); }
@@ -280,7 +362,11 @@ test('关闭窗口写入失败保留文档归属与草稿，恢复写入后关�
     try {
       await restored.initialize();
       assert.equal(restored.windows.has(windowId), false);
-      assert.equal(restored.view(remainingWindow).drafts[0].content, '失败后仍可编辑');
+      assert.equal(restored.windows.has(remainingWindow), false);
+      const reopenedWindow = restored.newWindow();
+      assert.equal(restored.view(reopenedWindow).drafts[0].content, '失败后仍可编辑');
+      restored.restore(reopenedWindow, id);
+      assert.equal(restored.view(reopenedWindow).documents[0].content, '失败后仍可编辑');
     } finally { restored.dispose(); }
   } finally { store.dispose(); }
 });

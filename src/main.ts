@@ -354,7 +354,7 @@ function render() {
   for (const [key, value] of Object.entries(palette)) document.documentElement.style.setProperty(['background', 'foreground', 'border'].includes(key) ? `--code-${key}` : `--syntax-${key}`, value);
   settings.updateCodeTheme();
   syncSidebar(!!preferences.sidebar); $('#tabbar').hidden = !workspace.documents.length || preferences.tabs === false;
-  const title = `${doc?.dirty && doc.path ? '● ' : ''}${doc?.title ?? '未命名'}`; document.title = `${title} — ${APP_NAME}`;
+  document.title = doc ? `${doc.dirty && doc.path ? '● ' : ''}${doc.title} — ${APP_NAME}` : APP_NAME;
   printPreview?.observe(workspace.documents.find(document => document.id === printPreview?.documentId()));
   renderTabs();
   $('#empty').hidden = Boolean(doc); $('#editor-stage').hidden = !doc;

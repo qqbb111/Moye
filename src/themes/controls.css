@@ -107,6 +107,7 @@ details > summary:hover { background: var(--hover); }
 :root[data-theme] #editor-stage .markdown-editor > .cm-scroller > .cm-content {
   padding-bottom: 50vh !important;
 }
+.workspace > main > footer { margin-top: auto; }
 :root[data-theme] .markdown-editor > .cm-scroller > .cm-content > .cm-line { line-height: 1.8; min-height: 1.8em; }
 /* Keep native IME underlines on their own characters when adjacent letters form a ligature. */
 .markdown-editor[data-source='false'] > .cm-scroller > .cm-content > .cm-line { font-variant-ligatures: no-common-ligatures; }
