@@ -153,3 +153,35 @@ test('字帖长段落逐行分页，主题和缩放下控件可用', async ({ de
     }
   }
 });
+
+test('字帖断网时内置字体、系统文楷与行楷均可预览并保存', async ({ desktop: { application, page, directory } }, info) => {
+  test.setTimeout(120000);
+  await application.evaluate(({ session }) => {
+    (globalThis as any).__copybookNetworkRequests = [];
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      (globalThis as any).__copybookNetworkRequests.push(details.url); callback({ cancel: true });
+    });
+  });
+  await setContent(page, '# 离线练字\n\n进程隔离保护独立地址空间，线程共享进程资源。');
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click(); await ready(page);
+  const fonts = await page.evaluate(async () => (await window.moye.listSystemFonts()).fonts);
+  const families = ['霞鹜文楷', '华文行楷'].filter(font => fonts.includes(font));
+  if (!families.length) families.push(fonts[0]);
+  for (const family of ['霞鹜文楷（内置）', ...families]) {
+    await page.locator('#copybook-family').fill(family);
+    await page.getByRole('option', { name: family, exact: true }).click(); await ready(page);
+    const result = await preview(application, page);
+    expect((await pdfText(result.bytes)).join('')).toContain('进程隔离保护独立地址空间');
+    const fontNames = [...Buffer.from(result.bytes).toString('latin1').matchAll(/\/BaseFont\s*\/([^\s/]+)/g)].map(match => match[1]).join(',');
+    if (family.includes('霞鹜文楷')) expect(fontNames).toContain('LXGWWenKai');
+    if (family === '华文行楷') expect(fontNames).toContain('STXingkai');
+    await fs.writeFile(info.outputPath(`${family}.pdf`), Buffer.from(result.bytes));
+    await page.screenshot({ path: info.outputPath(`${family}.png`) });
+  }
+  const destination = path.join(directory, '离线字帖.pdf');
+  await application.evaluate(({ dialog }, filePath) => { (dialog as any).showSaveDialog = async () => ({ canceled: false, filePath }); }, destination);
+  await page.locator('#print-save').click(); await expect(page.locator('#print-preview')).toBeHidden();
+  expect((await fs.readFile(destination)).subarray(0, 5).toString()).toBe('%PDF-');
+  expect(await application.evaluate(() => (globalThis as any).__copybookNetworkRequests)).toEqual([]);
+});

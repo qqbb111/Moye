@@ -115,7 +115,7 @@ pre.print-code{margin:.6em 0 .9em;padding:4pt 0;border-top:.5pt solid #ccc;borde
 table{width:calc(100% - 1px);table-layout:fixed;border-collapse:collapse;margin:.6em 0;font-size:95%;break-inside:auto}th,td{border:.5pt solid #999;padding:4pt 5pt;vertical-align:top;overflow-wrap:anywhere}th{font-weight:700;background:#f4f4f4}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
 img,svg{max-width:100%;height:auto;max-height:${maxHeight - 8}mm;object-fit:contain}img,.print-diagram{break-inside:avoid}.print-missing-image{display:inline-block;max-width:100%;padding:.14em .45em;border:.5pt solid #999;border-radius:2pt;color:#444;break-inside:avoid}math{max-width:100%;overflow-wrap:anywhere}.katex-html{display:none}.katex-mathml{position:static;clip:auto;width:auto;height:auto}aside{font-size:90%}
 ${options.copybook ? `
-.copybook-text{font:400 ${options.copybook.fontPt}pt/1.7 'Moye Copybook','Moye WenKai','Microsoft YaHei',sans-serif;color:${COPYBOOK_INKS[options.copybook.ink]};font-synthesis:none;margin:0 0 .55em;white-space:pre-wrap;overflow-wrap:anywhere}
+.copybook-text{font:400 ${options.copybook.fontPt}pt/1.7 'Moye WenKai','Microsoft YaHei',sans-serif;color:${COPYBOOK_INKS[options.copybook.ink]};font-synthesis:none;margin:0 0 .55em;white-space:pre-wrap;overflow-wrap:anywhere}
 h1.copybook-text,h2.copybook-text,h3.copybook-text,h4.copybook-text,h5.copybook-text,h6.copybook-text{margin-top:.75em}
 .copybook-text strong,.copybook-text em,.copybook-text a,.copybook-text mark{font:inherit;color:inherit;text-decoration:none;background:none}
 .copybook-text .katex,.copybook-text code{color:#222;font-size:75%;white-space:normal}
