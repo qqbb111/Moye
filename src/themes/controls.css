@@ -103,6 +103,10 @@ details > summary:hover { background: var(--hover); }
 :root[data-theme] .markdown-editor > .cm-scroller > .cm-content {
   max-width: var(--reading-width); width: 100%; padding: 38px 42px 180px !important;
 }
+/* Keep room to write below the last line, across themes and both editor modes. */
+:root[data-theme] #editor-stage .markdown-editor > .cm-scroller > .cm-content {
+  padding-bottom: 50vh !important;
+}
 :root[data-theme] .markdown-editor > .cm-scroller > .cm-content > .cm-line { line-height: 1.8; min-height: 1.8em; }
 /* Keep native IME underlines on their own characters when adjacent letters form a ligature. */
 .markdown-editor[data-source='false'] > .cm-scroller > .cm-content > .cm-line { font-variant-ligatures: no-common-ligatures; }
