@@ -1042,6 +1042,27 @@ export class MarkdownEditor {
   insertImage(url: string, alt = '图片') { const label = alt.replace(/[\[\]\\\r\n]/g, ' '); const markdown = `![${label}](${url})`; insertBlock(this.view, markdown, markdown.length + 2); }
   action(action: string) { return editorAction(this.view, action); }
   highlightSelection() { return highlightSelection(this.view); }
+  capturePrintSelection(): import('../shared/print').PrintSelection | undefined {
+    const view = this.view, active = document.activeElement as HTMLElement | null;
+    const root = active?.closest<HTMLElement>('.md-block');
+    const nested = root && widgetEditors.get(root);
+    let { from, to } = view.state.selection.main;
+    if (root && nested && active && nested.dom.contains(active)) {
+      from = codeToSource(view, root, nested, nested.state.selection.main.from);
+      to = codeToSource(view, root, nested, nested.state.selection.main.to);
+    } else if (root && active?.matches('th[contenteditable=true],td[contenteditable=true]')) {
+      const context = (root as any).context as Context;
+      const cell = context.node.children?.[Number(active.dataset.row)]?.children?.[Number(active.dataset.col)];
+      const selection = nativeSelection(active);
+      if (!cell || !selection) return undefined;
+      const start = startOf(cell), raw = view.state.sliceDoc(start, endOf(cell));
+      const base = start + /^\|?[ \t]*/.exec(raw)![0].length;
+      from = base + Math.min(selection.anchor, selection.head); to = base + Math.max(selection.anchor, selection.head);
+    } else if (root && active instanceof HTMLTextAreaElement) {
+      const base = blockBodyStart(root); from = base + active.selectionStart; to = base + active.selectionEnd;
+    }
+    return from < to ? { from, to } : undefined;
+  }
   captureFocus(): () => boolean {
     const view = this.view, doc = view.state.doc, active = document.activeElement as HTMLElement | null;
     const root = active?.closest<HTMLElement>('.md-block');
@@ -1056,7 +1077,14 @@ export class MarkdownEditor {
       if (!view.dom.isConnected || view.state.doc !== doc || (active && !active.isConnected)) return false;
       if (code && root && widgetEditors.get(root) === code) { code.dispatch({ selection }); code.focus(); }
       else if (cell && native) { cell.focus({ preventScroll: true }); restoreNativeSelection(cell, native.anchor, native.head); }
-      else if (field && textRange) { field.focus({ preventScroll: true }); field.setSelectionRange(textRange.start, textRange.end, textRange.direction); }
+      else if (field && textRange) {
+        // Formula inputs are hidden when neither hovered nor focused. Make the
+        // field focusable first, then let :focus-within keep it visible.
+        const display = field.style.display;
+        if (root?.classList.contains('md-math')) field.style.display = 'block';
+        field.focus({ preventScroll: true }); field.style.display = display;
+        field.setSelectionRange(textRange.start, textRange.end, textRange.direction);
+      }
       else if (active && !view.dom.contains(active)) active.focus({ preventScroll: true });
       else { view.dispatch({ selection }); view.focus(); }
       return true;

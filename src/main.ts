@@ -608,7 +608,7 @@ function openToolbarMenu(trigger: HTMLButtonElement, focus: boolean, section = t
   }
   menu.replaceChildren(); menu.setAttribute('aria-label', section);
   const addCommand = (command: (typeof COMMANDS)[number]) => addMenuItem(command.label, () => void execute(command.id), {
-    disabled: !activeDocument() && (command.editor || ['save', 'save-as', 'export-pdf', 'export-html', 'detach', 'close-tab', 'organize-images'].includes(command.id)),
+    disabled: !activeDocument() && (command.editor || ['save', 'save-as', 'export-pdf', 'export-copybook', 'export-html', 'detach', 'close-tab', 'organize-images'].includes(command.id)),
     shortcut: commandKeys(command.id, workspace.preferences.shortcuts)[0],
   });
   if (section === '主题') {
@@ -866,9 +866,9 @@ function formatCell(action: string) {
   const next = document.createRange(); next.setStart(cell.firstChild!, result.anchor); next.setEnd(cell.firstChild!, result.head); selection!.removeAllRanges(); selection!.addRange(next); cell.dispatchEvent(new InputEvent('input', { bubbles: true })); return true;
 }
 async function execute(action: string, value?: string) {
-  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf'].includes(action)) await Promise.allSettled([...pendingImages]);
+  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook'].includes(action)) await Promise.allSettled([...pendingImages]);
   const doc = activeDocument(); const editor = activeEditor();
-  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf'].includes(action)) flushAll(['save', 'save-as', 'export-html', 'export-pdf'].includes(action));
+  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook'].includes(action)) flushAll(['save', 'save-as', 'export-html', 'export-pdf', 'export-copybook'].includes(action));
   if (action === 'new') return run(() => bridge.newDocument()); if (action === 'open') return run(() => bridge.openDocuments());
   if (action === 'save' || action === 'save-as') { if (doc) return saveDocument(doc.id, action); return; }
   if (action === 'rename') {
@@ -916,7 +916,7 @@ async function execute(action: string, value?: string) {
   if (action === 'organize-images' && doc) { flushAll(); return run(() => bridge.organizeImages(doc.id)); }
   if (action === 'next-tab' || action === 'previous-tab') { flushAll(); const index = workspace.documents.findIndex(doc => doc.id === workspace.activeId); const next = workspace.documents[(index + (action === 'next-tab' ? 1 : -1) + workspace.documents.length) % workspace.documents.length]; if (next) return run(() => bridge.activateDocument(next.id)); return; }
   if (action === 'insert-image' && doc && editor) { const result = await bridge.insertImage(doc.id); if (result.message) toast(result.message); if (result.url) editor.insertImage(result.url); return; }
-  if (action === 'export-pdf' && doc) {
+  if ((action === 'export-pdf' || action === 'export-copybook') && doc) {
     if (!editor) return;
     const documentId = doc.id, origin = document.activeElement;
     let restoreFocus = editor.captureFocus();
@@ -928,9 +928,10 @@ async function execute(action: string, value?: string) {
     }
     if (!current() || document.activeElement !== origin || document.querySelector('dialog[open]')) return;
     restoreFocus = editor.captureFocus();
+    const selection = action === 'export-copybook' ? editor.capturePrintSelection() : undefined;
     printPreview.open(doc, workspace.preferences.print, () => {
       if (current() && !document.querySelector('dialog[open]')) restoreFocus();
-    }); return;
+    }, action === 'export-copybook' ? { selection } : undefined); return;
   }
   if (action === 'export-html' && doc) {
     const workbuddy = workspace.preferences.theme === 'workbuddy';

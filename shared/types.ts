@@ -1,6 +1,6 @@
 import type { ShortcutOverrides } from './commands';
 import type { CodeThemePreference, CodeThemeSnapshot } from './code-theme';
-import type { PrintOptions, PrintPreferences, PdfPreviewResult, PdfFirstPage } from './print';
+import type { PrintOptions, PrintPreferences, PdfPreviewResult, PdfFirstPage, SystemFontsResult } from './print';
 import type { Theme } from './branding';
 export type SaveStatus = 'saved' | 'draft' | 'saving' | 'error' | 'conflict';
 export interface DocumentView {
@@ -78,6 +78,7 @@ export interface MoyeBridge {
   openFolderFile(path: string): Promise<ActionResult>;
   insertImage(id: string, data?: { bytes: number[]; name: string }): Promise<{ url?: string; message?: string }>;
   exportHtml(id: string, html: string): Promise<ActionResult>;
+  listSystemFonts(): Promise<SystemFontsResult>;
   previewPdf(id: string, html: string, options: PrintOptions, requestId?: string): Promise<PdfPreviewResult>;
   previewPdfFirstPage(id: string, html: string, options: PrintOptions, requestId: string): Promise<void>;
   onPdfFirstPage(listener: (page: PdfFirstPage) => void): () => void;

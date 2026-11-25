@@ -6,7 +6,7 @@ export const COMMANDS: Command[] = [
   command('open', '打开文件', '文件', ['Ctrl+O']), command('folder', '打开文件夹', '文件'), command('quick-open', '快速打开', '文件', ['Ctrl+P']),
   command('auto-save', '自动保存开关', '文件'), command('save', '保存', '文件', ['Ctrl+S']), command('save-as', '另存为', '文件', ['Ctrl+Shift+S']),
   command('rename', '重命名', '文件', ['F2']),
-  command('export-pdf', '导出 PDF', '文件'), command('export-html', '导出 HTML', '文件'), command('detach', '移到新窗口', '文件'), command('close-tab', '关闭文档', '文件', ['Ctrl+W']),
+  command('export-pdf', '导出 PDF', '文件'), command('export-copybook', '导出字帖…', '文件'), command('export-html', '导出 HTML', '文件'), command('detach', '移到新窗口', '文件'), command('close-tab', '关闭文档', '文件', ['Ctrl+W']),
   command('undo', '撤销', '编辑', ['Ctrl+Z'], true), command('redo', '重做', '编辑', ['Ctrl+Shift+Z', 'Ctrl+Y'], true),
   command('cut', '剪切', '编辑', ['Ctrl+X'], true), command('copy', '复制', '编辑', ['Ctrl+C'], true), command('paste', '粘贴', '编辑', ['Ctrl+V'], true), command('select-all', '全选', '编辑', ['Ctrl+A'], true),
   command('find', '查找', '编辑', ['Ctrl+F'], true), command('replace', '替换', '编辑', ['Ctrl+H'], true),

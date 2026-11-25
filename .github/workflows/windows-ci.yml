@@ -39,7 +39,7 @@ jobs:
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           node scripts/smoke-release.mjs "release/Moye-$version-windows-x64.zip" --targeted
           $staging = Get-ChildItem -LiteralPath .test-data -Directory -Force |
-            Where-Object Name -Match '^(package-|desktop-|smoke-zip-)'
+            Where-Object Name -Match '^(package-|desktop-|copybook-|smoke-zip-)'
           if ($staging) { throw 'Generated staging directories remain after validation' }
       - name: Retain traces on test failure
         if: failure()

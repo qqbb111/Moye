@@ -1,14 +1,15 @@
 import { parseMarkdown, type MarkdownNode } from './markdown';
 import { renderNode, type Host } from './editor';
 import { tokenizeGithub } from './github-highlighting';
-import { printGeometry, type PrintOptions } from '../shared/print';
+import { printGeometry, COPYBOOK_INKS, type PrintOptions, type PrintSelection } from '../shared/print';
+import { copybookTree } from './copybook';
 import regular from '../assets/fonts/SourceCodePro-Regular.woff2?inline';
 import bold from '../assets/fonts/SourceCodePro-Bold.woff2?inline';
 import italic from '../assets/fonts/SourceCodePro-It.woff2?inline';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 
-export async function printHTML(source: string, title: string, host: Host, options: PrintOptions, signal?: AbortSignal, provisional = false): Promise<string> {
+export async function printHTML(source: string, title: string, host: Host, options: PrintOptions, signal?: AbortSignal, provisional = false, selection?: PrintSelection): Promise<string> {
   const article = document.createElement('article'); article.className = options.layout === 'portrait' ? 'single' : 'columns';
   const render = async (node: MarkdownNode): Promise<Node> => {
     signal?.throwIfAborted();
@@ -71,7 +72,7 @@ export async function printHTML(source: string, title: string, host: Host, optio
       table.append(head, body); return table;
     }
     if (node.type === 'thematicBreak') return document.createElement('hr');
-    const containers: Record<string, string> = { heading: `h${node.depth ?? 1}`, list: node.ordered ? 'ol' : 'ul', listItem: 'li', blockquote: 'blockquote', footnoteDefinition: 'aside' };
+    const containers: Record<string, string> = { root: 'div', heading: `h${node.depth ?? 1}`, list: node.ordered ? 'ol' : 'ul', listItem: 'li', blockquote: 'blockquote', footnoteDefinition: 'aside' };
     if (containers[node.type]) {
       const element = document.createElement(containers[node.type]); if (node.type === 'list' && node.ordered) (element as HTMLOListElement).start = node.start ?? 1;
       if (node.type === 'listItem' && typeof node.checked === 'boolean') element.append(document.createTextNode(node.checked ? '☑ ' : '☐ '));
@@ -80,7 +81,7 @@ export async function printHTML(source: string, title: string, host: Host, optio
     return renderNode(node, host);
   };
   let yieldAt = performance.now() + 32;
-  for (const node of parseMarkdown(source).children ?? []) {
+  for (const node of (options.copybook ? copybookTree(source, selection) : parseMarkdown(source)).children ?? []) {
     if (node.type !== 'yaml' && node.type !== 'definition') article.append(await render(node));
     if (performance.now() >= yieldAt) {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -89,6 +90,12 @@ export async function printHTML(source: string, title: string, host: Host, optio
     }
   }
   for (const table of article.querySelectorAll('table:not(:has(thead))')) { const first = table.querySelector('tr'); if (first?.querySelector('th')) { const head = document.createElement('thead'); head.append(first); table.prepend(head); } }
+  if (options.copybook) {
+    if (!article.textContent?.trim() && !article.querySelector('img,svg,math')) throw new Error('没有可导出的内容，请选择正文或其他内容');
+    for (const block of article.querySelectorAll('p,h1,h2,h3,h4,h5,h6')) {
+      if (!block.closest('table,pre') && !block.querySelector('img,svg,.katex-display')) block.classList.add('copybook-text');
+    }
+  }
   const safeTitle = document.createElement('title'); safeTitle.textContent = title;
   const geometry = printGeometry(options.layout), font = options.codeFontPt, maxHeight = geometry.heightMm - geometry.topMm - geometry.bottomMm;
   return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: moye-media:; font-src data:; style-src 'unsafe-inline'; script-src 'none'">${safeTitle.outerHTML}<style>
@@ -107,5 +114,14 @@ pre.print-code{margin:.6em 0 .9em;padding:4pt 0;border-top:.5pt solid #ccc;borde
 /* Chromium can round collapsed right borders past the table width. Keep that edge inside the printable page or column. */
 table{width:calc(100% - 1px);table-layout:fixed;border-collapse:collapse;margin:.6em 0;font-size:95%;break-inside:auto}th,td{border:.5pt solid #999;padding:4pt 5pt;vertical-align:top;overflow-wrap:anywhere}th{font-weight:700;background:#f4f4f4}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
 img,svg{max-width:100%;height:auto;max-height:${maxHeight - 8}mm;object-fit:contain}img,.print-diagram{break-inside:avoid}.print-missing-image{display:inline-block;max-width:100%;padding:.14em .45em;border:.5pt solid #999;border-radius:2pt;color:#444;break-inside:avoid}math{max-width:100%;overflow-wrap:anywhere}.katex-html{display:none}.katex-mathml{position:static;clip:auto;width:auto;height:auto}aside{font-size:90%}
-</style></head><body>${article.outerHTML}</body></html>`;
+${options.copybook ? `
+.copybook-text{font:400 ${options.copybook.fontPt}pt/1.7 'Moye Copybook','Moye WenKai','Microsoft YaHei',sans-serif;color:${COPYBOOK_INKS[options.copybook.ink]};font-synthesis:none;margin:0 0 .55em;white-space:pre-wrap;overflow-wrap:anywhere}
+h1.copybook-text,h2.copybook-text,h3.copybook-text,h4.copybook-text,h5.copybook-text,h6.copybook-text{margin-top:.75em}
+.copybook-text strong,.copybook-text em,.copybook-text a,.copybook-text mark{font:inherit;color:inherit;text-decoration:none;background:none}
+.copybook-text .katex,.copybook-text code{color:#222;font-size:75%;white-space:normal}
+.copybook-row{display:block;position:relative;min-height:1.7em;line-height:1.7;break-inside:avoid;page-break-inside:avoid}
+.copybook-row::after{content:'';position:absolute;bottom:.16em;left:0;right:0;border-bottom:.4pt solid #d8d8d8;pointer-events:none}
+.copybook-row:has(.katex)::after{display:none}
+li::marker{color:#777}article>:first-child{margin-top:0}
+` : ''}</style></head><body>${article.outerHTML}</body></html>`;
 }

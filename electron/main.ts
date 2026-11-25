@@ -13,6 +13,7 @@ import { VscodeThemeSync } from './vscode-theme';
 import { APP_ID, APP_NAME, windowOpacity } from '../shared/branding';
 import { repairWindowsIntegration, repairWindowsShortcuts } from './windows-integration';
 import { PdfPreviews } from './pdf';
+import { listSystemFonts } from './fonts';
 import { validatePrintOptions, printPreferences } from '../shared/print';
 import { PortableUpdates } from './portable-updates';
 import { migrateUserData, profilePaths } from './user-data';
@@ -197,6 +198,7 @@ function registerIpc() {
     }
     return updates.state;
   });
+  ipcMain.handle('fonts:list', event => { windowIdOf(event); return listSystemFonts(); });
   ipcMain.handle('pdf:preview', async (event, documentId: string, html: string, options, requestId?: string) => {
     try {
       const owner = windowIdOf(event); requireOwned(owner, documentId); if (typeof html !== 'string' || html.length > 30 * 1024 * 1024) throw new Error('打印文档过大');
@@ -233,11 +235,13 @@ function registerIpc() {
   };
   handle('pdf:save', async (owner, previewId: string, fonts) => {
     const pdf = pdfPreviews.get(owner, previewId); requireOwned(owner, pdf.documentId);
-    const result = await dialog.showSaveDialog(windows.get(owner)!, { title: '保存打印 PDF', defaultPath: (pdf.path ?? pdf.title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') + '.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    const result = await dialog.showSaveDialog(windows.get(owner)!, { title: pdf.options.copybook ? '保存字帖 PDF' : '保存打印 PDF', defaultPath: (pdf.path ?? pdf.title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') + (pdf.options.copybook ? '-字帖.pdf' : '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (result.canceled || !result.filePath) throw new Error('canceled');
     // A replacement request while the save dialog was open invalidates this job.
     pdfPreviews.get(owner, previewId); requireOwned(owner, pdf.documentId); await atomicWrite(result.filePath, pdf.bytes);
-    const preferences = printPreferences({ ...store.preferences.print, ...(fonts ? { fonts } : {}) }); preferences.layout = pdf.options.layout; preferences.color = pdf.options.color; preferences.lineNumbers = pdf.options.lineNumbers; preferences.fonts[pdf.options.layout] = pdf.options.codeFontPt;
+    const preferences = printPreferences({ ...store.preferences.print, ...(!pdf.options.copybook && fonts ? { fonts } : {}) });
+    if (pdf.options.copybook) preferences.copybook = pdf.options.copybook;
+    else { preferences.layout = pdf.options.layout; preferences.color = pdf.options.color; preferences.lineNumbers = pdf.options.lineNumbers; preferences.fonts[pdf.options.layout] = pdf.options.codeFontPt; }
     store.setPreferences({ print: preferences }); await store.persist();
   });
   handle('document:new', id => { store.newDocument(id); });

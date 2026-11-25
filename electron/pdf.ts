@@ -1,6 +1,9 @@
 import { BrowserWindow, net, type PrintToPDFOptions } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { printGeometry, type PrintOptions, type PdfPreviewResult } from '../shared/print';
+import { bundledWenkai, requirePrintFont } from './fonts';
+import { COPYBOOK_FONT } from '../shared/print';
+import { layoutCopybook } from './copybook-layout';
 
 interface PrintedPdf { bytes: Buffer; missingImages: number }
 interface CachedPdf extends PrintedPdf { id: string; documentId: string; title: string; path: string | null; options: PrintOptions }
@@ -49,6 +52,13 @@ async function resolveImages(html: string, signal: AbortSignal) {
 async function print(html: string, title: string, options: PrintOptions, job: PrintJob, firstPage = false) {
   const signal = job.abort.signal;
   signal.throwIfAborted();
+  let copybookFont: string | undefined;
+  if (options.copybook) {
+    requirePrintFont(options.copybook.font);
+    copybookFont = await bundledWenkai(); signal.throwIfAborted();
+    const local = options.copybook.font === COPYBOOK_FONT ? '' : `@font-face{font-family:'Moye Copybook';src:local(${cssString(options.copybook.font)});font-weight:400;font-style:normal}`;
+    html = html.replace(/<\/head>/i, `<style>${local}body{width:186mm}</style></head>`);
+  }
   // Margin boxes avoid Electron's separate header/footer renderer on each page.
   const number = firstPage ? 'counter(page)' : "counter(page) ' / ' counter(pages)";
   const footerStyle = '<style id="moye-print-footer">@page{@bottom-left{content:' + cssString(title) + ';font:8pt "Microsoft YaHei","Segoe UI",sans-serif;color:#555;width:70%;white-space:nowrap}@bottom-right{content:' + number + ';font:8pt "Microsoft YaHei","Segoe UI",sans-serif;color:#555;text-align:right}}</style>';
@@ -60,11 +70,21 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
   window.webContents.on('will-navigate', event => event.preventDefault());
   await window.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(html).toString('base64'));
   signal.throwIfAborted();
+  // A full CJK face exceeds Chromium's navigation URL limit. Load it after the
+  // small HTML document; it never traverses the renderer's export IPC payload.
+  if (copybookFont) {
+    await window.webContents.executeJavaScript(`(async () => { const font = new FontFace('Moye WenKai', ${JSON.stringify(`url('${copybookFont}')`)}); document.fonts.add(await font.load()); })()`);
+    signal.throwIfAborted();
+  }
   const maxHeight = (geometry.heightMm - geometry.topMm - geometry.bottomMm) * 96 / 25.4;
   const columnWidth = options.layout === 'portrait' ? width : (width - geometry.columnGapMm * 96 / 25.4) / 2;
   const missingImages = await window.webContents.executeJavaScript(`(async () => {
     try {
       await document.fonts.ready;
+      if (${!!options.copybook}) {
+        const faces = await document.fonts.load(${JSON.stringify(`${options.copybook?.fontPt ?? 18}pt "${options.copybook?.font === COPYBOOK_FONT ? 'Moye WenKai' : 'Moye Copybook'}"`)});
+        if (!faces.length || faces.some(face => face.status !== 'loaded')) throw new Error('所选字体加载失败，请重新选择字体');
+      }
       const images = Array.from(document.images);
       await Promise.all(images.map(image => image.decode().catch(() => {})));
       let missingImages = 0;
@@ -115,6 +135,7 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
   })()`);
   if (typeof missingImages !== 'number') throw new Error(String(missingImages));
   signal.throwIfAborted();
+  if (options.copybook) { await window.webContents.executeJavaScript(`(${layoutCopybook.toString()})()`); signal.throwIfAborted(); }
   const printOptions: PrintToPDFOptions = {
     pageSize: 'A4', landscape: options.layout !== 'portrait', printBackground: true, scale: 1, displayHeaderFooter: false, generateTaggedPDF: false,
     margins: { top: geometry.topMm / 25.4, bottom: geometry.bottomMm / 25.4, left: geometry.sideMm / 25.4, right: geometry.sideMm / 25.4 },

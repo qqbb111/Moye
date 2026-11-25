@@ -18,6 +18,7 @@ const unpacked = path.join(scratch, 'unpacked');
 const profile = path.join(scratch, 'profile');
 const note = path.join(scratch, '便携版验证.md');
 const pdf = path.join(scratch, '导出.pdf');
+const copybookPdf = path.join(scratch, '字帖.pdf');
 const executablePath = path.join(unpacked, 'Moye.exe');
 const heading = '便携版验证';
 const saved = '已保存的中文内容';
@@ -51,7 +52,7 @@ async function inspectAbout(application, page) {
 async function runTargetedTests() {
   const cli = createRequire(import.meta.url).resolve('@playwright/test/cli');
   const output = path.join(scratch, 'test-results');
-  const grep = '长代码块连续输入|长表格末尾续行|代码块原生选区|空白启动和重启|跨窗口打开文件|审查回归|打印表格左右外框|打印长表跨页|PDF 保存结果|原位重命名|设置分类的鼠标|有序列表|标题快捷键保留|段落回车后的退格|正文连续 Tab|正文多段缩进|列表中输入单个连字符|组合输入一个 f|更新退出参数|恢复记录写入失败时保留原窗口|长文编辑后只同步状态|文档目录内的相对图片|旧版内嵌图片|打印预览用实际 PDF|打印缺图的文档|PDF 预览拒绝跨窗口|文楷主题离线|透明主题可从菜单|旧版用户数据迁移后恢复草稿、图片和设置|文件树、相对图片、HTML 和 PDF 导出|任务栏|Windows 快捷方式';
+  const grep = '字帖|长代码块连续输入|长表格末尾续行|代码块原生选区|空白启动和重启|跨窗口打开文件|审查回归|打印表格左右外框|打印长表跨页|PDF 保存结果|原位重命名|设置分类的鼠标|有序列表|标题快捷键保留|段落回车后的退格|正文连续 Tab|正文多段缩进|列表中输入单个连字符|组合输入一个 f|更新退出参数|恢复记录写入失败时保留原窗口|长文编辑后只同步状态|文档目录内的相对图片|旧版内嵌图片|打印预览用实际 PDF|打印缺图的文档|PDF 预览拒绝跨窗口|文楷主题离线|透明主题可从菜单|旧版用户数据迁移后恢复草稿、图片和设置|文件树、相对图片、HTML 和 PDF 导出|任务栏|Windows 快捷方式';
   const code = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'test', '--grep', grep, '--output', output], {
       cwd: root, env: { ...process.env, MOYE_TEST_EXE: executablePath }, stdio: 'inherit', windowsHide: true,
@@ -106,6 +107,16 @@ try {
   const bytes = await fs.readFile(pdf);
   if (bytes.subarray(0, 5).toString() !== '%PDF-') throw new Error('PDF export did not produce a PDF file');
 
+  await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, copybookPdf);
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click();
+  const copybook = page.getByRole('dialog', { name: '字帖预览' });
+  await copybook.locator('#copybook-size').fill('20');
+  await copybook.locator('#copybook-ink').selectOption('dark');
+  await expect(copybook.getByRole('button', { name: '保存 PDF…' })).toBeEnabled({ timeout: 30000 });
+  await copybook.getByRole('button', { name: '保存 PDF…' }).click(); await expect(copybook).toBeHidden();
+  if ((await fs.readFile(copybookPdf)).subarray(0, 5).toString() !== '%PDF-') throw new Error('Copybook export did not produce a PDF file');
+
   await page.getByRole('button', { name: '新建标签页' }).click();
   await editor(page).locator('.cm-content').first().focus();
   await page.keyboard.insertText(draft);
@@ -113,8 +124,14 @@ try {
   application = await launch();
   page = await application.firstWindow();
   await expect(editor(page).locator('.cm-content').first()).toContainText(draft);
+  await page.getByRole('button', { name: '文件', exact: true }).click();
+  await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click();
+  await expect(page.locator('#copybook-size')).toHaveValue('20');
+  await expect(page.locator('#copybook-ink')).toHaveValue('dark');
+  await expect(page.locator('#print-save')).toBeEnabled({ timeout: 30000 });
+  await page.keyboard.press('Escape');
   expect(errors).toEqual([]);
-  console.log(`Moye ${version}: fresh ZIP opened, document saved, PDF generated, and draft restored.`);
+  console.log(`Moye ${version}: fresh ZIP opened, document saved, PDF and copybook generated, draft and copybook settings restored.`);
 
   if (args.includes('--targeted')) {
     await application.close();

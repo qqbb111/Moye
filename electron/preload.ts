@@ -34,6 +34,7 @@ const bridge: MoyeBridge = {
   openFolderFile: path => ipcRenderer.invoke('folder:file', path),
   insertImage: (id, data) => ipcRenderer.invoke('image:insert', id, data),
   exportHtml: (id, html) => ipcRenderer.invoke('document:export-html', id, html),
+  listSystemFonts: () => ipcRenderer.invoke('fonts:list'),
   previewPdf: (id, html, options, requestId) => ipcRenderer.invoke('pdf:preview', id, html, options, requestId),
   previewPdfFirstPage: (id, html, options, requestId) => ipcRenderer.invoke('pdf:first-page-request', id, html, options, requestId),
   onPdfFirstPage: listener => subscribe('pdf:first-page', listener),
