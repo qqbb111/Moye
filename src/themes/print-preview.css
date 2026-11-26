@@ -18,6 +18,24 @@
 #print-preview button,#print-preview label{user-select:none}#print-preview button:disabled{opacity:.5;cursor:default}
 @media(prefers-reduced-motion:reduce){#print-busy{animation:none}}
 
-#copybook-selection-needed{margin:-12px 0 20px}#print-preview #copybook-selection-needed p{margin:0 0 8px}#copybook-pick-selection{width:100%;height:var(--ui-control-height);padding:0 12px;font-size:12px;cursor:pointer}
-#print-pages.print-no-selection:empty::before{display:none}
+#copybook-selection-needed{margin:-12px 0 20px}#print-preview #copybook-selection-needed p{margin:0 0 8px}
 @media(max-height:650px){#print-preview .print-settings{padding-top:16px;padding-bottom:16px}#print-preview .print-settings label{margin-bottom:12px;gap:6px}}
+
+@font-face{font-family:'Moye Handwriting';src:url('../../assets/fonts/EduNSWACTFoundation.ttf') format('truetype');font-weight:400 700;font-style:normal;font-display:swap}
+@font-face{font-family:'Moye Letter Script';src:url('../../assets/fonts/GreatVibes-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+#copybook-font-sample{font-size:19px;line-height:1.5;margin:-12px 0 18px;color:var(--fg);user-select:text;overflow-wrap:anywhere}
+#copybook-use-selection{height:28px;padding:0 10px;font-size:11px;border-radius:4px;white-space:nowrap}
+/* PDF.js TextLayer positioning contract; scoped to selectable copybook paper. */
+.copybook-text-layer{position:absolute;inset:0;overflow:clip;line-height:1;letter-spacing:normal;word-spacing:normal;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));user-select:text}
+.copybook-text-layer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0% 0%;user-select:text}
+.copybook-text-layer > :not(.markedContent),.copybook-text-layer .markedContent span:not(.markedContent){z-index:1;--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
+.copybook-text-layer .markedContent{display:contents}
+.copybook-text-layer ::selection{background:color-mix(in srgb,var(--ui-accent) 40%,transparent);color:transparent}
+#print-pages:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-3px}
+@media(max-height:650px){#copybook-font-sample{font-size:17px;margin:-6px 0 10px}}
+
+.copybook-text-layer br::selection{background:transparent}
+#print-status{user-select:text}
+
+#print-pages.copybook-pages,.copybook-pages .print-page{user-select:text}
+.copybook-pages canvas{user-select:none}

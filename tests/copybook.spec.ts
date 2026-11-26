@@ -56,7 +56,7 @@ test('字帖实际 PDF 保留知识内容、横线和参考块，字体设置保
   await expect(page.getByRole('dialog', { name: '字帖预览', exact: true })).toBeVisible();
   await expect(page.locator('#print-standard-settings')).toBeHidden();
   const initial = await preview(application, page);
-  expect(initial.options.copybook).toEqual({ font: 'Moye WenKai', fontPt: 18, ink: 'medium' });
+  expect(initial.options.copybook).toEqual({ font: 'Moye WenKai', latinFont: 'Moye Handwriting', fontPt: 18, ink: 'medium' });
   const text = (await pdfText(initial.bytes)).join('');
   for (const phrase of ['虚拟内存与进程隔离', 'return value;', '地址映射', '末尾验证内容𠮷']) expect(text).toContain(phrase);
   expect(text.match(/缓存提高访问效率/g)?.length).toBe(30);
@@ -187,27 +187,75 @@ test('字帖断网时精选中文字体均可预览并保存', async ({ desktop:
   expect(await application.evaluate(() => (globalThis as any).__copybookNetworkRequests)).toEqual([]);
 });
 
-test('选中内容可回正文选择，文件菜单保留选区及临时字帖设置', async ({ desktop: { application, page } }, info) => {
-  const content = '只导出这一句\n\n这部分不应导出';
+async function paperPoint(page: Page, phrase: string, end = false, occurrence = 0) {
+  return page.locator('.copybook-text-layer[data-ready=true]').evaluateAll((layers, { phrase, end, occurrence }) => {
+    const spans = layers.flatMap(layer => [...layer.querySelectorAll<HTMLElement>('[data-text-offset]')]);
+    const text = spans.map(span => span.textContent).join('');
+    let found = -1; for (let i = 0; i <= occurrence; i++) found = text.indexOf(phrase, found + 1);
+    if (found < 0) throw new Error('Text not found: ' + phrase);
+    let index = found + (end ? phrase.length - 1 : 0);
+    const span = spans.find(span => { const length = span.textContent!.length; if (index < length) return true; index -= length; return false; })!;
+    const range = document.createRange(); range.setStart(span.firstChild!, index); range.setEnd(span.firstChild!, index + 1);
+    const r = range.getBoundingClientRect(); return { x: end ? r.right - 2 : r.left + 2, y: r.top + r.height / 2 };
+  }, { phrase, end, occurrence });
+}
+
+test('字帖纸张上直接跨段拖选、重选并保存，原文不变', async ({ desktop: { application, page } }, info) => {
+  const content = '前文不导出。甲**重复知识点**乙\n\n第二段需要保留。尾部不选。\n\n重复知识点丙';
   await setContent(page, content); await execute(page, 'export-copybook'); await ready(page);
   await page.locator('#copybook-size').fill('22');
   await page.locator('#copybook-scope').selectOption('selection');
-  await expect(page.locator('#copybook-scope')).toHaveValue('selection');
+  await expect(page.locator('#copybook-selection-needed')).toBeVisible();
+  await expect(page.locator('.copybook-text-layer[data-ready=true]').first()).toBeVisible({ timeout: 30000 });
   await expect(page.locator('#print-save')).toBeDisabled();
-  await expect(page.getByRole('button', { name: '回正文选择' })).toBeVisible();
-  await expect(page.locator('#print-pages canvas')).toHaveCount(0);
-  await page.screenshot({ path: info.outputPath('choose-selection.png') });
-  await page.getByRole('button', { name: '回正文选择' }).click();
-  await expect(page.locator('#print-preview')).toBeHidden();
-  const editor = page.locator('.editor-slot:not([hidden]) > .markdown-editor .cm-content').first();
-  await expect(editor).toBeFocused();
-  await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End');
-  await execute(page, 'export-copybook'); await ready(page);
-  await expect(page.locator('#copybook-scope')).toHaveValue('selection'); await expect(page.locator('#copybook-size')).toHaveValue('22');
+  const start = await paperPoint(page, '重复知识点'), end = await paperPoint(page, '第二段需要保留。', true);
+  await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y, { steps: 15 }); await page.mouse.up();
+  await expect(page.getByRole('button', { name: '使用选区', exact: true })).toBeEnabled();
+  await page.screenshot({ path: info.outputPath('drag-selection.png') });
+  await page.getByRole('button', { name: '使用选区', exact: true }).click(); await ready(page);
+  await expect(page.locator('#copybook-size')).toHaveValue('22');
   const text = (await pdfText((await preview(application, page)).bytes)).join('');
-  expect(text).toContain('只导出这一句'); expect(text).not.toContain('这部分不应导出');
-  await page.keyboard.press('Escape'); await expect(editor).toBeFocused();
+  expect(text).toBe('重复知识点乙第二段需要保留。');
+  await page.screenshot({ path: info.outputPath('selected-preview.png') });
+  await page.locator('#copybook-scope').selectOption('document'); await ready(page);
+  const repeatedStart = await paperPoint(page, '重复知识点丙'), repeatedEnd = await paperPoint(page, '重复知识点丙', true);
+  await page.mouse.move(repeatedEnd.x, repeatedEnd.y); await page.mouse.down(); await page.mouse.move(repeatedStart.x, repeatedStart.y, { steps: 12 }); await page.mouse.up();
+  await expect(page.locator('#copybook-use-selection')).toBeEnabled();
+  // Keyboard activation preserves the pending native selection.
+  await page.locator('#copybook-use-selection').focus(); await page.keyboard.press('Enter'); await ready(page);
+  expect((await pdfText((await preview(application, page)).bytes)).join('')).toBe('重复知识点丙');
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => (window as any).__editor.content())).toBe(content);
+});
+
+test('跨页拖选保留中间内容，缩放后仍能选择，选区快照不受原文更新影响', async ({ desktop: { application, page } }, info) => {
+  test.setTimeout(120000);
+  const paragraphs = Array.from({ length: 28 }, (_, i) => `第${String(i + 1).padStart(2, '0')}段：虚拟内存保护进程。`);
+  await setContent(page, paragraphs.join('\n\n')); await execute(page, 'export-copybook'); await ready(page);
+  await page.locator('#copybook-latin-family').selectOption(''); await ready(page);
+  await page.locator('#print-zoom').selectOption('0.75');
+  await expect(page.locator('.print-page[data-page="2"] .copybook-text-layer[data-ready=true]')).toBeVisible({ timeout: 30000 });
+  const first = page.locator('.print-page[data-page="1"] [data-text-offset]').filter({ hasText: '第16段' });
+  await first.scrollIntoViewIfNeeded();
+  const start = await paperPoint(page, '第16段');
+  await page.mouse.move(start.x, start.y); await page.mouse.down();
+  await page.mouse.move(start.x + 20, start.y, { steps: 3 });
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => page.locator('#print-pages').evaluate(element => element.scrollTop)).toBeGreaterThan(350);
+  const endSpan = page.locator('.print-page[data-page="2"] [data-text-offset]').filter({ hasText: '第20段' });
+  await endSpan.scrollIntoViewIfNeeded();
+  const end = await paperPoint(page, paragraphs[19], true);
+  await page.mouse.move(end.x, end.y, { steps: 20 }); await page.mouse.up();
+  await expect(page.locator('#copybook-use-selection')).toBeEnabled();
+  await page.screenshot({ path: info.outputPath('cross-page.png') });
+  await page.locator('#copybook-use-selection').click(); await ready(page);
+  expect((await pdfText((await preview(application, page)).bytes)).join('')).toBe(paragraphs.slice(15, 20).join(''));
+  await setContent(page, '原文已经改变');
+  await expect(page.locator('#print-stale')).toContainText('选区快照');
+  await page.locator('#copybook-ink').selectOption('dark'); await ready(page);
+  expect((await pdfText((await preview(application, page)).bytes)).join('')).toBe(paragraphs.slice(15, 20).join(''));
+  await page.locator('#copybook-scope').selectOption('document'); await page.locator('#print-refresh').click(); await ready(page);
+  expect((await pdfText((await preview(application, page)).bytes)).join('')).toBe('原文已经改变');
 });
 
 test('中英文分别使用练字字体且离线可用，普通下拉框支持鼠标与上下键', async ({ desktop: { application, page, directory } }, info) => {
@@ -230,14 +278,28 @@ test('中英文分别使用练字字体且离线可用，普通下拉框支持�
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await ready(page);
   await expect(chinese).not.toHaveValue('Moye WenKai');
   await chinese.selectOption('Moye WenKai');
-  const available = await latin.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
-  const family = available.includes('Segoe Print') ? 'Segoe Print' : available.includes('Ink Free') ? 'Ink Free' : 'Moye WenKai';
+  const family = 'Moye Handwriting';
+  await expect(latin.locator('option')).toHaveText(['工整手写', '花体书信', '跟随中文']);
   await latin.selectOption(family); await ready(page);
   const result = await preview(application, page); expect(result.options.copybook.latinFont).toBe(family);
   const text = (await pdfText(result.bytes)).join(''); expect(text.match(/中文知识要点/g)?.length).toBe(20); expect(text).toContain('Process 123 C++ café.'); expect(text).toContain('int value = 42;');
   const names = [...Buffer.from(result.bytes).toString('latin1').matchAll(/\/BaseFont\s*\/([^\s/]+)/g)].map(match => match[1]).join(',');
-  expect(names).toContain('LXGWWenKai'); if (family === 'Segoe Print') expect(names).toContain('SegoePrint');
   await fs.writeFile(info.outputPath('bilingual.pdf'), Buffer.from(result.bytes));
+  expect(names).toContain('LXGWWenKai');
+  // Chromium embeds this variable handwriting font as vector Type 3 glyphs.
+  expect(Buffer.from(result.bytes).toString('latin1')).toMatch(/\/Subtype\s*\/Type3/);
+  await latin.selectOption('Moye Letter Script'); await ready(page);
+  const script = await preview(application, page);
+  expect(Buffer.from(script.bytes).toString('latin1')).toContain('GreatVibes');
+  expect((await pdfText(script.bytes)).join('')).toContain('Process 123 C++ café.');
+  await fs.writeFile(info.outputPath('script.pdf'), Buffer.from(script.bytes));
+  await page.screenshot({ path: info.outputPath('script.png') });
+  const englishStart = await paperPoint(page, 'Process'), englishEnd = await paperPoint(page, 'Process 123', true);
+  await page.mouse.move(englishStart.x, englishStart.y); await page.mouse.down(); await page.mouse.move(englishEnd.x, englishEnd.y, { steps: 12 }); await page.mouse.up();
+  await page.locator('#copybook-use-selection').click(); await ready(page);
+  expect((await pdfText((await preview(application, page)).bytes)).join('')).toBe('Process 123');
+  await page.locator('#copybook-scope').selectOption('document'); await ready(page);
+  await latin.selectOption(family); await ready(page);
   await page.screenshot({ path: info.outputPath('bilingual.png') });
   await page.evaluate(() => window.moye.updatePreferences({ theme: 'dark' }));
   await latin.click(); await page.screenshot({ path: info.outputPath('dropdown-dark.png') }); await page.keyboard.press('Escape');

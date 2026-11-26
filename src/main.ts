@@ -931,7 +931,7 @@ async function execute(action: string, value?: string) {
     const selection = action === 'export-copybook' ? editor.capturePrintSelection() : undefined;
     printPreview.open(doc, workspace.preferences.print, () => {
       if (current() && !document.querySelector('dialog[open]')) restoreFocus();
-    }, action === 'export-copybook' ? { selection, select: () => { if (current()) { editor.focus(); toast('选中文字后，从“文件 → 导出字帖…”继续。'); } } } : undefined); return;
+    }, action === 'export-copybook' ? { selection } : undefined); return;
   }
   if (action === 'export-html' && doc) {
     const workbuddy = workspace.preferences.theme === 'workbuddy';

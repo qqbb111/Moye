@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { COPYBOOK_FONT, type SystemFontsResult } from '../shared/print';
+import { type SystemFontsResult } from '../shared/print';
+
+import { BUNDLED_COPYBOOK_FONTS } from '../shared/copybook-fonts';
 
 let available = new Set<string>();
 let pending: Promise<SystemFontsResult> | undefined;
@@ -22,16 +24,22 @@ export function listSystemFonts(): Promise<SystemFontsResult> {
   return pending;
 }
 export function requirePrintFont(font: string) {
-  if (font !== COPYBOOK_FONT && !available.has(font)) throw new Error('所选字体不可用，请重新选择字体');
+  if (!Object.hasOwn(BUNDLED_COPYBOOK_FONTS, font) && !available.has(font)) throw new Error('所选字体不可用，请重新选择字体');
 }
-let wenkai: Promise<string> | undefined;
-export function bundledWenkai(): Promise<string> {
-  return wenkai ??= (async () => {
-    // Reuse Vite's existing asset; the packaged application has no source assets.
-    const root = path.resolve(__dirname, '../dist/assets');
-    const files = await fs.readdir(root).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
-    const filename = files.find(file => /^LXGWWenKai-Regular-[\w-]+\.ttf$/.test(file));
-    const file = filename ? path.join(root, filename) : path.resolve(__dirname, '../assets/fonts/LXGWWenKai-Regular.ttf');
-    return `data:font/ttf;base64,${(await fs.readFile(file)).toString('base64')}`;
-  })().catch(error => { wenkai = undefined; throw error; });
+const bundled = new Map<string, Promise<string>>();
+export function bundledCopybookFont(font: string): Promise<string> {
+  const basename = BUNDLED_COPYBOOK_FONTS[font];
+  if (!basename) throw new Error('未知的内置字体');
+  let result = bundled.get(font);
+  if (!result) {
+    result = (async () => {
+      const root = path.resolve(__dirname, '../dist/assets');
+      const files = await fs.readdir(root).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
+      const filename = files.find(file => file.startsWith(basename + '-') && file.endsWith('.ttf'));
+      const file = filename ? path.join(root, filename) : path.resolve(__dirname, '../assets/fonts', basename + '.ttf');
+      return `data:font/ttf;base64,${(await fs.readFile(file)).toString('base64')}`;
+    })().catch(error => { bundled.delete(font); throw error; });
+    bundled.set(font, result);
+  }
+  return result;
 }

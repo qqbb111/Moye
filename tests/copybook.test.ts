@@ -53,7 +53,31 @@ test('字帖参数校验与普通打印偏好独立，旧配置保持原默认�
 test('中英文练字字体按用途精简，系统文楷旧设置合并到内置字体', () => {
   const installed = ['微软雅黑', '爱奇艺黑体', 'Arial', '华文行楷', 'STXingkai', '霞鹜文楷', 'Segoe Print', 'Ink Free'];
   assert.deepEqual(copybookFontChoices('chinese', installed).map(font => font.value), ['Moye WenKai', '华文行楷']);
-  assert.deepEqual(copybookFontChoices('latin', installed).map(font => font.value), ['', 'Moye WenKai', 'Segoe Print', 'Ink Free']);
+  assert.deepEqual(copybookFontChoices('latin', installed).map(font => font.value), ['Moye Handwriting', 'Moye Letter Script', '']);
   assert.equal(normalizeCopybookFont('霞鹜文楷'), 'Moye WenKai');
   assert.equal(copybookFontChoices('chinese', []).length, 1);
+});
+
+
+test('预览选区按 PDF 全文顺序映射，跨段、重复内容、转义和连字不会串选', async () => {
+  const { mapCopybookSelection } = await import('../src/copybook-selection');
+  const source = '# 标题\n\n甲**重复内容**乙\n\n第二段\n\n甲**重复内容**丙\n\nA &amp; B office 𠮷';
+  const text = '标题甲重复内容乙第二段甲重复内容丙A & B ofﬁce 𠮷';
+  const map = mapCopybookSelection(source, text);
+  const from = text.lastIndexOf('重复内容'), to = text.indexOf('丙') + 1;
+  assert.equal(plainText(copybookTree(source, map(from, to))), '重复内容丙');
+  assert.equal(plainText(copybookTree(source, map(text.indexOf('内容'), text.indexOf('第二段') + 3))), '内容乙第二段');
+  assert.equal(plainText(copybookTree(source, map(text.indexOf('A &'), text.length))), 'A & B office 𠮷');
+  const scope = { from: source.lastIndexOf('重复内容'), to: source.indexOf('丙') + 1 };
+  assert.deepEqual(mapCopybookSelection(source, '重复内容丙', scope)(0, 5), scope);
+  assert.equal(map(0, 0), undefined);
+});
+
+test('预览完整代码和表格仍保留结构，代码局部选择不扩大到整块', async () => {
+  const { mapCopybookSelection } = await import('../src/copybook-selection');
+  const source = '```cpp\nint a = 1;\nreturn a;\n```\n\n| 名称 | 描述 |\n| --- | --- |\n| 内存 | 隔离 |';
+  const text = 'int a = 1;return a;名称描述内存隔离', map = mapCopybookSelection(source, text);
+  assert.equal(copybookTree(source, map(0, 19)).children?.[0].type, 'code');
+  assert.equal(plainText(copybookTree(source, map(10, 19))), 'return a;');
+  assert.equal(copybookTree(source, map(19, text.length)).children?.[0].type, 'table');
 });

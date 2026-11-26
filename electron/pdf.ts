@@ -1,8 +1,9 @@
 import { BrowserWindow, net, type PrintToPDFOptions } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import { printGeometry, type PrintOptions, type PdfPreviewResult } from '../shared/print';
-import { bundledWenkai, requirePrintFont } from './fonts';
+import { bundledCopybookFont, requirePrintFont } from './fonts';
 import { COPYBOOK_FONT } from '../shared/print';
+import { BUNDLED_COPYBOOK_FONTS } from '../shared/copybook-fonts';
 import { layoutCopybook } from './copybook-layout';
 
 interface PrintedPdf { bytes: Buffer; missingImages: number }
@@ -52,11 +53,14 @@ async function resolveImages(html: string, signal: AbortSignal) {
 async function print(html: string, title: string, options: PrintOptions, job: PrintJob, firstPage = false) {
   const signal = job.abort.signal;
   signal.throwIfAborted();
-  let copybookFont: string | undefined;
+  const copybookFonts: Array<{ family: string; url: string }> = [];
   if (options.copybook) {
     requirePrintFont(options.copybook.font);
     if (options.copybook.latinFont) requirePrintFont(options.copybook.latinFont);
-    copybookFont = await bundledWenkai(); signal.throwIfAborted();
+    for (const family of new Set([COPYBOOK_FONT, options.copybook.font, options.copybook.latinFont])) {
+      if (family && Object.hasOwn(BUNDLED_COPYBOOK_FONTS, family)) copybookFonts.push({ family, url: await bundledCopybookFont(family) });
+    }
+    signal.throwIfAborted();
     // Windows 枚举的是字体家族名；local() 查找完整字面名/PostScript 名，
     // 两者不一定相同（如系统安装的“霞鹜文楷”）。直接按家族名选择字体。
     const family = (font: string) => `${cssString(font)},'Moye WenKai','Microsoft YaHei',sans-serif`;
@@ -76,10 +80,10 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
   signal.throwIfAborted();
   // A full CJK face exceeds Chromium's navigation URL limit. Load it after the
   // small HTML document; it never traverses the renderer's export IPC payload.
-  if (copybookFont) {
+  if (copybookFonts.length) {
     try {
-      await window.webContents.executeJavaScript(`(async () => { const font = new FontFace('Moye WenKai', ${JSON.stringify(`url('${copybookFont}')`)}); document.fonts.add(await font.load()); })()`);
-    } catch (error) { signal.throwIfAborted(); throw new Error('内置霞鹜文楷加载失败，无法生成字帖', { cause: error }); }
+      await window.webContents.executeJavaScript(`(async () => { for (const item of ${JSON.stringify(copybookFonts)}) { const font = new FontFace(item.family, 'url(' + item.url + ')'); document.fonts.add(await font.load()); } })()`);
+    } catch (error) { signal.throwIfAborted(); throw new Error('内置字体加载失败，无法生成字帖', { cause: error }); }
     signal.throwIfAborted();
   }
   const maxHeight = (geometry.heightMm - geometry.topMm - geometry.bottomMm) * 96 / 25.4;
@@ -89,7 +93,7 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
       await document.fonts.ready;
       if (${!!options.copybook}) {
         try {
-          for (const font of ${JSON.stringify([...new Set([options.copybook?.font, options.copybook?.latinFont].filter((font): font is string => !!font))].map(font => ({ rule: `${options.copybook?.fontPt ?? 18}pt ${cssString(font)}`, bundled: font === COPYBOOK_FONT })))}) {
+          for (const font of ${JSON.stringify([...new Set([options.copybook?.font, options.copybook?.latinFont].filter((font): font is string => !!font))].map(font => ({ rule: `${options.copybook?.fontPt ?? 18}pt ${cssString(font)}`, bundled: Object.hasOwn(BUNDLED_COPYBOOK_FONTS, font) })))}) {
             const faces = await document.fonts.load(font.rule);
             // 系统字体不注册为 FontFace，正常加载时也可能返回空列表。
             if ((font.bundled && !faces.length) || faces.some(face => face.status !== 'loaded')) throw new Error('Font unavailable');

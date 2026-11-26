@@ -113,7 +113,7 @@ try {
   const copybook = page.getByRole('dialog', { name: '字帖预览' });
   await copybook.locator('#copybook-size').fill('20');
   await copybook.locator('#copybook-ink').selectOption('dark');
-  await copybook.locator('#copybook-latin-family').selectOption('Moye WenKai');
+  await copybook.locator('#copybook-latin-family').selectOption('Moye Letter Script');
   await expect(copybook.getByRole('button', { name: '保存 PDF…' })).toBeEnabled({ timeout: 30000 });
   await copybook.getByRole('button', { name: '保存 PDF…' }).click(); await expect(copybook).toBeHidden();
   if ((await fs.readFile(copybookPdf)).subarray(0, 5).toString() !== '%PDF-') throw new Error('Copybook export did not produce a PDF file');
@@ -129,7 +129,7 @@ try {
   await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click();
   await expect(page.locator('#copybook-size')).toHaveValue('20');
   await expect(page.locator('#copybook-ink')).toHaveValue('dark');
-  await expect(page.locator('#copybook-latin-family')).toHaveValue('Moye WenKai');
+  await expect(page.locator('#copybook-latin-family')).toHaveValue('Moye Letter Script');
   await expect(page.locator('#print-save')).toBeEnabled({ timeout: 30000 });
   await page.keyboard.press('Escape');
   expect(errors).toEqual([]);

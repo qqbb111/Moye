@@ -17,7 +17,7 @@ export class FontPicker {
   }
   value() { return this.selected; }
   valid() { return copybookFontChoices(this.language, this.fonts).some(font => font.value === this.selected); }
-  set(font: string) { this.selected = normalizeCopybookFont(font); this.fonts = []; this.render(); this.notice.hidden = true; }
+  set(font: string) { this.selected = normalizeCopybookFont(font, this.language); this.fonts = []; this.render(); this.notice.hidden = true; }
   dispose() { this.epoch++; }
   private render() {
     const choices = copybookFontChoices(this.language, this.fonts);
@@ -26,6 +26,7 @@ export class FontPicker {
     this.select.value = this.selected;
   }
   async load() {
+    if (this.language === 'latin') return;
     const epoch = ++this.epoch; this.retry.disabled = true;
     try {
       const result = await window.moye.listSystemFonts();
