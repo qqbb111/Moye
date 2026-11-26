@@ -129,3 +129,24 @@ test('打印长表跨页跨栏保留全部行和重复表头', async ({ desktop:
     } finally { await loading.destroy(); }
   }
 });
+
+test('无表头长表导出 PDF 和字帖时保留每行且不重复首行', async ({ desktop: { application, page } }) => {
+  test.setTimeout(90000);
+  const rows = Array.from({ length: 90 }, (_, i) => `| DATA_${String(i).padStart(3, '0')} | 第 ${i + 1} 行普通数据 |`);
+  const source = '<!-- moye:table-header=off -->\n' + [rows[0], '| --- | --- |', ...rows.slice(1)].join('\n');
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  for (const command of ['export-pdf', 'export-copybook']) {
+    await page.evaluate(({ source, command }) => { (window as any).__editor.setContent(source); return (window as any).__editor.execute(command); }, { source, command });
+    await expect(page.locator('#print-save')).toBeEnabled({ timeout: 30000 });
+    const loading = getDocument({ data: await previewBytes(application, page), useSystemFonts: true });
+    try {
+      const pdf = await loading.promise, found: string[] = []; expect(pdf.numPages).toBeGreaterThan(1);
+      for (let number = 1; number <= pdf.numPages; number++) {
+        const text = (await (await pdf.getPage(number)).getTextContent()).items.map(item => 'str' in item ? item.str : '').join('');
+        found.push(...text.match(/DATA_\d{3}/g) ?? []); expect(text).not.toContain('moye:table-header');
+      }
+      expect(found).toEqual(Array.from({ length: 90 }, (_, i) => `DATA_${String(i).padStart(3, '0')}`));
+    } finally { await loading.destroy(); }
+    await page.locator('#print-close').click();
+  }
+});

@@ -54,13 +54,25 @@ test('旧版首次升级默认启用 WorkBuddy，保留文档与保存设置，�
     Object.assign(snapshot.preferences, { theme: 'copilot', codeTheme: 'modern-dark', readingWidth: 880, codeWrap: false }); await fs.writeFile(store.sessionPath, JSON.stringify(snapshot));
     const restored = new DocumentStore(store.directory); await restored.initialize();
     try {
-      assert.equal(restored.preferences.theme, 'workbuddy'); assert.equal(restored.preferences.codeTheme, 'github-dark'); assert.equal(restored.preferences.codeWrap, true); assert.equal(restored.preferences.readingWidth, 900);
+      assert.equal(restored.preferences.theme, 'workbuddy'); assert.equal(restored.preferences.codeTheme, 'theme'); assert.equal(restored.preferences.codeWrap, true); assert.equal(restored.preferences.readingWidth, 900);
       assert.equal(restored.preferences.autoSave, false); assert.equal(restored.preferences.fontSize, 20); assert.equal(restored.preferences.sidebarWidth, 310);
       assert.equal(restored.documents.get(id)?.content, snapshot.documents[0].content); assert.equal(restored.documents.get(id)?.revision, snapshot.documents[0].revision);
       restored.setPreferences({ theme: 'light', codeTheme: 'modern-dark' }); await restored.flush();
       const again = new DocumentStore(store.directory); await again.initialize();
       try { assert.equal(again.preferences.theme, 'light'); assert.equal(again.preferences.codeTheme, 'modern-dark'); assert.equal(again.preferences.appearanceRevision, 1); assert.equal(again.documents.get(id)?.content, '旧草稿 **一字不改**'); } finally { again.dispose(); }
     } finally { restored.dispose(); }
+  } finally { store.dispose(); }
+});
+
+test('代码配色默认跟随主题，已选择的独立配色在恢复时保留', async () => {
+  const { store } = await setup();
+  try {
+    assert.equal(store.preferences.codeTheme, 'theme');
+    for (const codeTheme of ['github-dark', 'vscode', 'theme'] as const) {
+      store.setPreferences({ codeTheme }); await store.flush();
+      const restored = new DocumentStore(store.directory); await restored.initialize();
+      try { assert.equal(restored.preferences.codeTheme, codeTheme); } finally { restored.dispose(); }
+    }
   } finally { store.dispose(); }
 });
 

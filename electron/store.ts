@@ -97,7 +97,7 @@ export class DocumentStore {
   readonly windows = new Map<string, WindowRecord>();
   readonly images: ImageAttachments;
   recent: string[] = [];
-  preferences: WorkspaceView['preferences'] = { autoSave: true, theme: 'light', fontSize: 16, sidebar: false, tabs: true, codeTheme: 'github-dark', codeWrap: true, readingWidth: 900, sidebarWidth: 256, appearanceRevision: 1 };
+  preferences: WorkspaceView['preferences'] = { autoSave: true, theme: 'light', fontSize: 16, sidebar: false, tabs: true, codeTheme: 'theme', codeWrap: true, readingWidth: 900, sidebarWidth: 256, appearanceRevision: 1 };
   recovered = false;
   readonly recoveryNotices: string[] = [];
   onChanged: (edit?: { windowId: string; documentId: string; revision: number }) => void = () => {};
@@ -140,7 +140,7 @@ export class DocumentStore {
       codeTheme: isCodeThemePreference(restored.codeTheme) ? restored.codeTheme : this.preferences.codeTheme,
     };
     const migrateAppearance = (snapshot.preferences?.appearanceRevision ?? 0) < 1;
-    if (migrateAppearance) Object.assign(this.preferences, { theme: 'workbuddy', codeTheme: 'github-dark', codeWrap: true, readingWidth: 900, appearanceRevision: 1 });
+    if (migrateAppearance) Object.assign(this.preferences, { theme: 'workbuddy', codeTheme: 'theme', codeWrap: true, readingWidth: 900, appearanceRevision: 1 });
     let migratedImages = false;
     this.recent = Array.isArray(snapshot.recent) ? snapshot.recent.filter(x => typeof x === 'string').slice(0, 12) : [];
     for (const item of snapshot.documents) {

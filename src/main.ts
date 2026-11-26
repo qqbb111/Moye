@@ -13,7 +13,7 @@ import logo from '../assets/moye.svg?url';
 import { APP_NAME, APP_SHORT_NAME, isTheme, THEMES } from '../shared/branding';
 import { draftImageName } from '../shared/media-url';
 import { markdownStatistics, toggleMarkup, applyEdits } from '../shared/markdown-tools';
-import { CODE_THEME_OPTIONS, MODERN_DARK } from '../shared/code-theme';
+import { CODE_THEME_OPTIONS, followingCodeTheme } from '../shared/code-theme';
 import { EditorView } from '@codemirror/view';
 import { undo, redo, isolateHistory } from '@codemirror/commands';
 import { MarkdownEditor, exportHTML, editorAction } from './editor';
@@ -341,7 +341,7 @@ function currentOutline() {
 function render() {
   if (!workspace) return; const doc = activeDocument(); const editor = activeEditor(); const preferences = workspace.preferences;
   document.documentElement.dataset.theme = preferences.theme; document.documentElement.style.setProperty('--font-size', `${preferences.fontSize}px`);
-  document.documentElement.dataset.codeTheme = preferences.codeTheme ?? 'github-dark';
+  document.documentElement.dataset.codeTheme = preferences.codeTheme ?? 'theme';
   document.documentElement.style.setProperty('--reading-width', `${preferences.readingWidth ?? 900}px`);
   if (!resizingSidebar) document.documentElement.style.setProperty('--sidebar-width', `${preferences.sidebarWidth ?? 256}px`);
   $('#sidebar-resize').hidden = !preferences.sidebar; $('#sidebar-resize').setAttribute('aria-valuenow', String(preferences.sidebarWidth ?? 256));
@@ -351,7 +351,7 @@ function render() {
   maximize.title = workspace.maximized ? '还原' : '最大化'; maximize.setAttribute('aria-label', maximize.title);
   const sidebarIcon = preferences.sidebar ? 'layout-sidebar-left' : 'layout-sidebar-left-off';
   if ($('#toggle-sidebar svg').dataset.icon !== sidebarIcon) $('#toggle-sidebar').innerHTML = icon(sidebarIcon);
-  const palette = (workspace.codeTheme ?? MODERN_DARK).palette;
+  const palette = (workspace.codeTheme ?? followingCodeTheme(preferences.theme === 'light')).palette;
   for (const [key, value] of Object.entries(palette)) document.documentElement.style.setProperty(['background', 'foreground', 'border'].includes(key) ? `--code-${key}` : `--syntax-${key}`, value);
   settings.updateCodeTheme();
   syncSidebar(!!preferences.sidebar); $('#tabbar').hidden = !workspace.documents.length || preferences.tabs === false;
@@ -627,7 +627,7 @@ function openToolbarMenu(trigger: HTMLButtonElement, focus: boolean, section = t
     codeGroup.append(label);
     menu.append(codeGroup);
     for (const [codeTheme, label] of CODE_THEME_OPTIONS) {
-      addMenuItem(label, () => void run(() => bridge.updatePreferences({ codeTheme })), { selected: (workspace.preferences.codeTheme ?? 'github-dark') === codeTheme }, codeGroup);
+      addMenuItem(label, () => void run(() => bridge.updatePreferences({ codeTheme })), { selected: (workspace.preferences.codeTheme ?? 'theme') === codeTheme }, codeGroup);
     }
   } else {
     if (section !== trigger.dataset.toolbarMenu) {

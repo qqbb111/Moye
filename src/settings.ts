@@ -150,7 +150,7 @@ export class Settings {
     this.get('#window-opacity-row').hidden = p.theme !== 'transparent';
     this.get<HTMLInputElement>('#window-opacity').value = String(opacity);
     this.showOpacity(opacity);
-    this.get<HTMLSelectElement>('#code-theme-select').value = p.codeTheme ?? 'github-dark';
+    this.get<HTMLSelectElement>('#code-theme-select').value = p.codeTheme ?? 'theme';
     this.get<HTMLInputElement>('#font-size').value = String(p.fontSize);
     this.get<HTMLSelectElement>('#reading-width-select').value = String([720, 900, 1080].reduce((a, b) => Math.abs(b - (p.readingWidth ?? 900)) < Math.abs(a - (p.readingWidth ?? 900)) ? b : a));
     for (const [id, key] of switches) this.get<HTMLInputElement>(`#${id}`).checked = key === 'tabs' ? p.tabs !== false : !!p[key];

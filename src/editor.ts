@@ -207,7 +207,47 @@ function focusCodeLanguage(root: HTMLElement) {
   const input = root.querySelector<HTMLInputElement>('.code-toolbar input')!;
   input.focus(); input.setSelectionRange(input.value.length, input.value.length);
 }
-function leaveCode(root: HTMLElement, outer: EditorView, forward: boolean) {
+function cellCaretRect(cell: HTMLElement, offset: number) {
+  if (!cell.firstChild) return null;
+  const range = document.createRange();
+  range.setStart(cell.firstChild, Math.min(offset, cell.firstChild.textContent?.length ?? 0)); range.collapse(true);
+  const rect = range.getBoundingClientRect(); return rect.height ? rect : null;
+}
+function focusTableCell(cell: HTMLElement, forward: boolean, x?: number) {
+  cell.focus(); cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const offset = forward ? 0 : (cell.textContent?.length ?? 0);
+  restoreNativeSelection(cell, offset, offset);
+  const edge = cellCaretRect(cell, offset);
+  if (x !== undefined && edge) {
+    const box = cell.getBoundingClientRect(), point = Math.max(box.left + 2, Math.min(box.right - 2, x));
+    const range = document.caretRangeFromPoint(point, (edge.top + edge.bottom) / 2);
+    if (range && cell.contains(range.startContainer)) { const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); }
+  }
+}
+function tableCellEdge(cell: HTMLElement, forward: boolean) {
+  const selection = window.getSelection()!;
+  // A soft-wrap boundary has two visual carets at the same text offset.
+  // Native line-boundary movement retains that affinity; DOM Range coordinates
+  // alone can report the previous line and incorrectly leave the cell.
+  selection.modify('extend', forward ? 'forward' : 'backward', 'lineboundary');
+  const position = nativeSelection(cell).head, rect = selection.getRangeAt(0).getBoundingClientRect();
+  const edge = position === (forward ? (cell.textContent?.length ?? 0) : 0);
+  if (forward) selection.collapseToStart(); else selection.collapseToEnd();
+  return { edge, x: rect.height ? (forward ? rect.left : rect.right) : undefined };
+}
+function focusEditableBlock(root: HTMLElement, forward: boolean, x?: number) {
+  if (widgetEditors.has(root)) { if (forward) focusCodeLanguage(root); else focusCodeEdge(root, false, x); return true; }
+  const table = root.querySelector<HTMLTableElement>('.table-content > table');
+  const row = table?.rows[forward ? 0 : table.rows.length - 1];
+  if (!row) return false;
+  const cells = Array.from(row.cells);
+  const cell = x === undefined ? cells[0] : cells.reduce((best, cell) => {
+    const distance = (element: HTMLElement) => { const box = element.getBoundingClientRect(); return Math.max(box.left - x, x - box.right, 0); };
+    return distance(cell) < distance(best) ? cell : best;
+  });
+  focusTableCell(cell, forward, x); return true;
+}
+function leaveBlock(root: HTMLElement, outer: EditorView, forward: boolean, x?: number) {
   const context = (root as any).context as Context, doc = outer.state.doc;
   const boundary = forward ? context.to : context.from;
   const line = doc.lineAt(boundary).number + (forward ? 1 : -1);
@@ -217,30 +257,25 @@ function leaveCode(root: HTMLElement, outer: EditorView, forward: boolean) {
   else {
     const row = doc.line(line), position = forward ? row.from : row.to;
     const neighbor = widgetAt(outer, position);
-    if (neighbor && neighbor !== root && widgetEditors.has(neighbor)) {
-      if (forward) focusCodeLanguage(neighbor); else focusCodeEdge(neighbor, false);
-      return;
-    }
+    if (neighbor && neighbor !== root && focusEditableBlock(neighbor, forward, x)) return;
     outer.dispatch({ selection: { anchor: position }, scrollIntoView: true }); outer.focus();
   }
 }
 function editableCode(node: MarkdownNode, source: string) {
   return node.type === 'code' && source.includes('\n') && /^\s*(`{3,}|~{3,})/.test(source) && /\n\s*(`{3,}|~{3,})\s*$/.test(source);
 }
-function enterCodeFromProse(view: EditorView, ast: MarkdownNode, forward: boolean) {
+function enterBlockFromProse(view: EditorView, ast: MarkdownNode, forward: boolean) {
   const selection = view.state.selection.main;
   if (!view.hasFocus || view.state.field(sourceField) || view.compositionStarted || view.state.field(compositionField) || !selection.empty || view.state.selection.ranges.length !== 1) return false;
   const next = view.moveVertically(selection, forward);
   const node = ast.children?.find(node => (forward
     ? selection.head < startOf(node) && next.head >= startOf(node)
-    : selection.head > endOf(node) && next.head <= endOf(node)) && editableCode(node, view.state.sliceDoc(startOf(node), endOf(node))));
+    : selection.head > endOf(node) && next.head <= endOf(node)) && (node.type === 'table' || editableCode(node, view.state.sliceDoc(startOf(node), endOf(node)))));
   if (!node) return false;
   const position = forward ? startOf(node) : endOf(node), x = view.coordsAtPos(selection.head)?.left;
   const focus = () => {
     const root = widgetAt(view, position);
-    if (!root || !widgetEditors.has(root)) return false;
-    if (forward) focusCodeLanguage(root); else focusCodeEdge(root, false, x);
-    return true;
+    return !!root && focusEditableBlock(root, forward, x);
   };
   if (!focus()) {
     // A tall, virtualized block may need to enter the viewport before its
@@ -367,7 +402,7 @@ class BlockWidget extends WidgetType {
       if (view.compositionStarted || !selection.empty || view.state.selection.ranges.length !== 1) return false;
       const caret = view.coordsAtPos(selection.head), edge = view.coordsAtPos(forward ? view.state.doc.length : 0);
       if (!caret || !edge || Math.abs(caret.top - edge.top) > 1) return false;
-      if (forward) leaveCode(root, outer, true); else focusCodeLanguage(root);
+      if (forward) leaveBlock(root, outer, true, caret.left); else focusCodeLanguage(root);
       return true;
     };
     const extensions: Extension[] = [history(), drawSelection(), githubTokens, syntaxHighlighting(vscodeHighlightStyle), languageConfig.of([]), gutterConfig.of(numbered ? lineNumbers() : []), wrapConfig.of(wrapExtensions(wrapping)), bracketMatching(), keymap.of([{ key: 'Mod-Shift-z', run: redo }, { key: 'ArrowUp', run: view => moveOut(view, false) }, { key: 'ArrowDown', run: view => moveOut(view, true) }, indentWithTab, ...defaultKeymap, ...historyKeymap]), EditorView.contentAttributes.of({ 'aria-label': '代码块编辑区', spellcheck: 'false' }), EditorView.updateListener.of(update => { if (update.docChanged) { updateCount(update.state); github?.refresh(); commit(update.state.doc.toString()); } })];
@@ -412,7 +447,7 @@ class BlockWidget extends WidgetType {
       commit(code.state.doc.toString());
       const current = widgetAt(outer, from);
       if (!current) return;
-      if (event.key === 'ArrowDown') focusCodeEdge(current, true); else leaveCode(current, outer, false);
+      if (event.key === 'ArrowDown') focusCodeEdge(current, true); else leaveBlock(current, outer, false);
     };
     (root as any).syncCode = (value: string) => { if (code.state.doc.toString() === value) return; applying = true; code.dispatch({ changes: { from: 0, to: code.state.doc.length, insert: value } }); applying = false; };
   }
@@ -422,12 +457,13 @@ class BlockWidget extends WidgetType {
     const table = document.createElement('table');
     let rows = tableRows(this.context.source);
     let align = this.context.node.align ?? [];
+    let header = this.context.node.header !== false;
     let currentRow = Math.min(1, rows.length - 1), currentCol = 0;
     let beforeInput: CellCursor | undefined, appliedCursor: CellCursor | null = null;
     const cursor = (cell: HTMLElement): CellCursor => ({ from: ((root as any).context as Context).from, row: Number(cell.dataset.row), column: Number(cell.dataset.col), ...nativeSelection(cell), value: cell.textContent ?? '' });
     const commit = (isolated = false, edit?: { before: CellCursor; after: CellCursor }) => {
       const ctx: Context = (root as any).context;
-      const changes = textEdits(ctx.source, serializeTable(rows, align)).map(change => ({ ...change, from: change.from + ctx.from, to: change.to + ctx.from }));
+      const changes = textEdits(ctx.source, serializeTable(rows, align, header)).map(change => ({ ...change, from: change.from + ctx.from, to: change.to + ctx.from }));
       if (changes.length) outer.dispatch({ changes, effects: edit ? tableEditEffect.of(edit) : [], annotations: isolated ? isolateHistory.of('full') : undefined });
     };
     const group = () => {
@@ -455,7 +491,7 @@ class BlockWidget extends WidgetType {
       commit(true); focusCell(row, column);
     }, 'add', '列');
     const removal = group();
-    const removeRow = action(removal, '− 行', '删除当前数据行', () => {
+    const removeRow = action(removal, '− 行', '删除当前行', () => {
       rows.splice(currentRow, 1); commit(true);
     }, 'remove', '行');
     const removeColumn = action(removal, '− 列', '删除当前列', () => {
@@ -470,14 +506,21 @@ class BlockWidget extends WidgetType {
         align[currentCol] = value; commit(true, before ? { before, after: { ...before } } : undefined);
       }, undefined, text),
     }));
+    const headerButton = action(group(), '取消表头', '将首行改为普通数据行，保留文字', () => {
+      const cell = document.activeElement as HTMLElement;
+      const before = root.contains(cell) && cell.matches('th[contenteditable=true],td[contenteditable=true]') ? cursor(cell) : undefined;
+      header = !header; commit(true, before ? { before, after: { ...before } } : undefined);
+    });
     const updateToolbar = () => {
-      removeRow.disabled = currentRow === 0 || rows.length <= 2;
+      removeRow.disabled = (header && currentRow === 0) || rows.length <= (header ? 2 : 1);
       removeColumn.disabled = rows[0].length <= 1;
+      headerButton.textContent = header ? '取消表头' : '恢复表头'; headerButton.setAttribute('aria-label', headerButton.textContent);
+      headerButton.title = header ? '将首行改为普通数据行，保留文字' : '将首行恢复为表头，保留文字';
       for (const { value, button } of alignButtons) button.setAttribute('aria-pressed', String(value === (align[currentCol] ?? 'left')));
     };
     const draw = () => {
       table.replaceChildren(); rows.forEach((row, index) => { const tr = document.createElement('tr'); row.forEach((value, col) => {
-        const cell = document.createElement(index === 0 ? 'th' : 'td'); cell.tabIndex = 0; cell.style.textAlign = align[col] ?? ''; cell.dataset.row = String(index); cell.dataset.col = String(col); cell.dataset.value = value;
+        const cell = document.createElement(index === 0 && header ? 'th' : 'td'); cell.tabIndex = 0; cell.style.textAlign = align[col] ?? ''; cell.dataset.row = String(index); cell.dataset.col = String(col); cell.dataset.value = value;
         const ast = parseMarkdown(value); appendChildren(cell, ast.children?.[0]?.children ?? [], this.context.host);
         cell.onfocus = () => { currentRow = index; currentCol = col; updateToolbar(); cell.contentEditable = 'true'; cell.textContent = rows[index][col]; const range = document.createRange(); range.selectNodeContents(cell); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); };
         cell.onblur = () => { const value = cell.textContent ?? ''; cell.contentEditable = 'false'; if (value !== rows[index][col]) { rows[index][col] = value; commit(); } cell.replaceChildren(); appendChildren(cell, parseMarkdown(value).children?.[0]?.children ?? [], this.context.host); };
@@ -489,6 +532,17 @@ class BlockWidget extends WidgetType {
         cell.onkeydown = event => {
           event.stopPropagation();
           if (event.isComposing || event.keyCode === 229) return;
+          if (['ArrowUp', 'ArrowDown'].includes(event.key) && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            const selection = window.getSelection(), forward = event.key === 'ArrowDown';
+            if (selection?.isCollapsed && cell.contains(selection.anchorNode)) {
+              const { edge, x } = tableCellEdge(cell, forward);
+              if (edge) {
+                event.preventDefault(); const next = table.rows[index + (forward ? 1 : -1)]?.cells[col];
+                if (next) focusTableCell(next, forward, x);
+                else leaveBlock(root, outer, forward, x);
+              }
+            }
+          }
           if (event.key === 'Tab') { event.preventDefault(); const cells = [...table.querySelectorAll<HTMLElement>('th,td')]; const next = cells[cells.indexOf(cell) + (event.shiftKey ? -1 : 1)]; if (next) next.focus(); else if (!event.shiftKey) { cell.blur(); insertRow(rows.length, 0); } }
           if (event.key === 'Enter') { event.preventDefault(); cell.blur(); enterAfter(outer, ((root as any).context as Context).to); }
           if (event.key === 'Escape') { event.preventDefault(); cell.textContent = rows[index][col]; cell.blur(); outer.focus(); }
@@ -501,7 +555,7 @@ class BlockWidget extends WidgetType {
       const offset = (node: Node | null, at: number) => { if (!node || !focused?.contains(node)) return 0; const range = document.createRange(); range.selectNodeContents(focused); range.setEnd(node, at); return range.toString().length; };
       if (focused && native) { anchor = offset(native.anchorNode, native.anchorOffset); head = offset(native.focusNode, native.focusOffset); }
       const r = Number(focused?.dataset.row ?? 0), c = Number(focused?.dataset.col ?? 0);
-      rows = tableRows(ctx.source); align = ctx.node.align ?? [];
+      rows = tableRows(ctx.source); align = ctx.node.align ?? []; header = ctx.node.header !== false;
       const saved = outer.state.field(tableCursor);
       const value = saved?.value.replace(/(?<!\\)\|/g, '\\|').replace(/\n/g, ' ').trim();
       const remembered = saved?.from === ctx.from && rows[saved.row]?.[saved.column] === value ? saved : null;
@@ -509,7 +563,7 @@ class BlockWidget extends WidgetType {
       const restoring = !!remembered && remembered !== appliedCursor;
       currentRow = Math.min(currentRow, rows.length - 1); currentCol = Math.min(currentCol, rows[0].length - 1);
       updateToolbar();
-      const structural = table.rows.length !== rows.length || [...table.rows].some((row, index) => row.cells.length !== rows[index]?.length);
+      const structural = table.rows.length !== rows.length || table.rows[0]?.cells[0]?.tagName !== (header ? 'TH' : 'TD') || [...table.rows].some((row, index) => row.cells.length !== rows[index]?.length);
       if (!focused || structural) { if (focused) focused.onblur = null; draw(); }
       const field = restoring ? table.rows[remembered!.row]?.cells[remembered!.column] : focused ? table.rows[Math.min(r, rows.length - 1)]?.cells[Math.min(c, rows[0].length - 1)] : null;
       for (const row of [...table.rows]) for (const cell of [...row.cells]) {
@@ -980,8 +1034,8 @@ export class MarkdownEditor {
       return [transaction, { selection: EditorSelection.create(ranges, selection.mainIndex), sequential: true }];
     });
     const bindings: import('@codemirror/view').KeyBinding[] = [];
-    bindings.push({ key: 'ArrowUp', run: view => enterCodeFromProse(view, view.state.field(preview).ast, false) });
-    bindings.push({ key: 'ArrowDown', run: view => enterCodeFromProse(view, view.state.field(preview).ast, true) });
+    bindings.push({ key: 'ArrowUp', run: view => enterBlockFromProse(view, view.state.field(preview).ast, false) });
+    bindings.push({ key: 'ArrowDown', run: view => enterBlockFromProse(view, view.state.field(preview).ast, true) });
     bindings.push({ key: 'Tab', run: view => indentProse(view, view.state.field(preview).ast, false), shift: view => indentProse(view, view.state.field(preview).ast, true) });
     bindings.push({ key: 'Home', run: view => moveToOrderedBoundary(view, 'Home') });
     bindings.push({ key: 'ArrowLeft', run: view => moveToOrderedBoundary(view, 'ArrowLeft') });
@@ -1172,7 +1226,7 @@ export async function exportHTML(source: string, host: Host): Promise<string> {
     if (node.type === 'heading') { const heading = document.createElement(`h${node.depth}`); for (const child of node.children ?? []) heading.append(renderNode(child, host)); return heading; }
     if (node.type === 'thematicBreak') return document.createElement('hr');
     if (node.type === 'code') { const pre = document.createElement('pre'); const code = document.createElement('code'); code.textContent = node.value ?? ''; pre.append(code); return pre; }
-    if (node.type === 'table') { const table = document.createElement('table'); (node.children ?? []).forEach((row, index) => { const tr = document.createElement('tr'); (row.children ?? []).forEach((cell, col) => { const td = document.createElement(index ? 'td' : 'th'); td.style.textAlign = node.align?.[col] ?? ''; for (const child of cell.children ?? []) td.append(renderNode(child, host)); tr.append(td); }); table.append(tr); }); return table; }
+    if (node.type === 'table') { const table = document.createElement('table'); (node.children ?? []).forEach((row, index) => { const tr = document.createElement('tr'); (row.children ?? []).forEach((cell, col) => { const td = document.createElement(index || node.header === false ? 'td' : 'th'); td.style.textAlign = node.align?.[col] ?? ''; for (const child of cell.children ?? []) td.append(renderNode(child, host)); tr.append(td); }); table.append(tr); }); return table; }
     if (['list', 'listItem', 'blockquote'].includes(node.type)) {
       const element = document.createElement(node.type === 'list' ? node.ordered ? 'ol' : 'ul' : node.type === 'listItem' ? 'li' : 'blockquote');
       if (node.type === 'list' && node.ordered) (element as HTMLOListElement).start = node.start ?? 1;

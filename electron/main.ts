@@ -58,7 +58,7 @@ const updates = new PortableUpdates({ version: app.getVersion(), executable: pro
 });
 const codeTheme = new VscodeThemeSync(() => publish());
 function workspaceChrome(id: string) {
-  const theme = store.preferences.codeTheme ?? 'modern-dark';
+  const theme = store.preferences.codeTheme ?? 'theme';
   return { maximized: windows.get(id)?.isMaximized() ?? false, codeTheme: theme === 'theme' ? followingCodeTheme(store.preferences.theme === 'light') : theme === 'vscode' ? codeTheme.current : BUILTIN_CODE_THEMES[theme] };
 }
 function rememberRevisions(id: string, view: Pick<WorkspaceUpdate, 'documents' | 'drafts'>) {

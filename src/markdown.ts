@@ -5,11 +5,12 @@ import remarkMath from 'remark-math';
 
 export interface MarkdownNode {
   type: string; value?: string; depth?: number; lang?: string; url?: string; alt?: string;
-  checked?: boolean | null; ordered?: boolean; start?: number; align?: Array<string | null>;
+  checked?: boolean | null; ordered?: boolean; start?: number; align?: Array<string | null>; header?: boolean;
   identifier?: string; children?: MarkdownNode[];
   position?: { start: { offset: number; line: number }; end: { offset: number; line: number } };
 }
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
+export const TABLE_WITHOUT_HEADER = '<!-- moye:table-header=off -->';
 export const startOf = (node: MarkdownNode) => node.position?.start.offset ?? 0;
 export const endOf = (node: MarkdownNode) => node.position?.end.offset ?? 0;
 export function parseMarkdown(source: string): MarkdownNode {
@@ -18,7 +19,19 @@ export function parseMarkdown(source: string): MarkdownNode {
   if (frontmatter) {
     const end = frontmatter[0].trimEnd().length; ast.children = ast.children?.filter(node => startOf(node) >= end);
     ast.children?.unshift({ type: 'yaml', value: frontmatter[1], position: { start: { offset: 0, line: 1 }, end: { offset: end, line: source.slice(0, end).split('\n').length } } });
-  } return ast;
+  }
+  // GFM requires a header row. A local, invisible Markdown comment preserves
+  // the ordinary pipe table while recording whether its first row is a header.
+  const children = ast.children ?? [];
+  for (let index = children.length - 2; index >= 0; index--) {
+    const marker = children[index], table = children[index + 1];
+    if (marker.type === 'html' && marker.value?.trim() === TABLE_WITHOUT_HEADER && table.type === 'table' && /^\s*$/.test(source.slice(endOf(marker), startOf(table)))) {
+      table.header = false;
+      table.position = { start: marker.position!.start, end: table.position!.end };
+      children.splice(index, 1);
+    }
+  }
+  return ast;
 }
 export function walk(node: MarkdownNode, visitor: (node: MarkdownNode, parent?: MarkdownNode) => void, parent?: MarkdownNode) {
   visitor(node, parent); for (const child of node.children ?? []) walk(child, visitor, node);
@@ -39,11 +52,13 @@ export function headings(source: string | MarkdownNode) {
   }); return result;
 }
 export function tableRows(source: string): string[][] {
+  source = source.trim();
+  if (source.startsWith(TABLE_WITHOUT_HEADER)) source = source.slice(TABLE_WITHOUT_HEADER.length).trimStart();
   return source.trim().split('\n').map(line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim())).filter((_row, index) => index !== 1);
 }
-export function serializeTable(rows: string[][], align: Array<string | null> = []): string {
+export function serializeTable(rows: string[][], align: Array<string | null> = [], header = true): string {
   const width = Math.max(1, ...rows.map(row => row.length));
   const line = (row: string[]) => '| ' + Array.from({ length: width }, (_, index) => (row[index] ?? '').replace(/(?<!\\)\|/g, '\\|').replace(/\n/g, ' ')).join(' | ') + ' |';
   const separator = Array.from({ length: width }, (_, index) => align[index] === 'center' ? ':---:' : align[index] === 'right' ? '---:' : align[index] === 'left' ? ':---' : '---');
-  return [line(rows[0] ?? ['']), line(separator), ...rows.slice(1).map(line)].join('\n');
+  return (header ? '' : TABLE_WITHOUT_HEADER + '\n') + [line(rows[0] ?? ['']), line(separator), ...rows.slice(1).map(line)].join('\n');
 }

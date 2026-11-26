@@ -1150,7 +1150,7 @@ test('WorkBuddy 排版、嵌入字体、行号槽与 Shiki github-dark 代表色
   try {
     const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1100, height: 900 }); window.showInactive(); });
     const raw = '# 图论\n\n## 搜索与拓扑\n\n### BFS\n\n正文采用参考字体。\n\n```cpp\n// 注释\nint value = 5;\nvoid bfs(int sx) { return; }\n```\n\n| 题面信号 | 去哪 |\n| --- | --- |\n| 最长链 | 直径 |\n\n结尾';
-    await setContent(page, raw); await execute(page, 'workbuddy'); await expect(page.locator('html')).toHaveAttribute('data-theme', 'workbuddy');
+    await setContent(page, raw); await execute(page, 'workbuddy'); await execute(page, 'code-github'); await expect(page.locator('html')).toHaveAttribute('data-theme', 'workbuddy');
     await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(31, 31, 31)');
     const slot = current(page); await expect(slot.locator('.md-h1')).toHaveCSS('font-size', '26px'); await expect(slot.locator('.md-h2')).toHaveCSS('font-size', '22px'); await expect(slot.locator('.md-h3')).toHaveCSS('font-size', '18px');
     const block = slot.locator('.md-code'); await expect(block).toHaveCSS('background-color', 'rgb(30, 30, 30)'); await expect(block).toHaveCSS('border-radius', '10px');
@@ -1201,7 +1201,7 @@ test('标题栏导出 HTML 后表格占满正文，窄屏长单元格仍会折�
 test('Shiki 异步着色不打断代码组合输入、选区与撤销，换语言和主题后不残留旧颜色', async () => {
   const { application, page } = await launch();
   try {
-    await execute(page, 'workbuddy');
+    await execute(page, 'workbuddy'); await execute(page, 'code-github');
     const code = 'int value = 42;\n// '; await setContent(page, '```cpp\n' + code + '\n```\n\n结尾'); const block = current(page).locator('.md-code'); const editor = block.locator('.cm-content');
     await expect(block.locator('.cm-editor')).toHaveAttribute('data-shiki', 'ready', { timeout: 15000 }); await editor.focus(); await page.keyboard.press('Control+End');
     const cdp = await page.context().newCDPSession(page); await cdp.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 }); await cdp.send('Input.insertText', { text: '中文' });
@@ -2680,7 +2680,7 @@ test('表格和代码块组合输入时导航按键不会提前跳出编辑区',
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
     await expect(cell).toBeFocused();
-    for (const key of ['Enter', 'Tab', 'Escape']) {
+    for (const key of ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown']) {
       const allowed = await cell.evaluate((element, key) => element.dispatchEvent(new KeyboardEvent('keydown', {
         key, code: key, isComposing: true, bubbles: true, cancelable: true,
       })), key);
@@ -2952,6 +2952,7 @@ test('跟随主题代码配色贯穿五种主题、菜单设置与重启，独�
   try {
     const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1100, height: 850 }); window.show(); window.focus(); });
     await setContent(page, raw);
+    await execute(page, 'code-github');
     await page.getByRole('button', { name: '主题', exact: true }).click();
     await page.getByRole('menuitemradio', { name: '跟随主题', exact: true }).click();
     const block = current(page).locator('.md-code');
@@ -3044,5 +3045,112 @@ test('折行和长代码方向键只在可见首末行跨区，Shift 选区留�
     await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused(); await page.keyboard.insertText('到达');
     const changed = await content(page); expect(changed).toMatch(/\n(?:到达line 250|line 250到达)\n```/);
     await page.keyboard.press('Control+z'); expect(await content(page)).toBe(long);
+  } finally { await application.close(); }
+});
+
+test('表格上下方向键连通正文、同列单元格和相邻代码块', async () => {
+  const { application, page } = await launch();
+  const raw = '前文\n\n| 甲标题 | 乙标题 |\n| --- | --- |\n| 甲中间 | 乙中间 |\n| 甲末尾 |  |\n\n后文';
+  try {
+    await setContent(page, raw);
+    const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
+    const table = current(page).locator('.md-table table');
+    const cell = (row: number, col = 0) => table.locator('tr').nth(row).locator('th,td').nth(col);
+    await page.evaluate(pos => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: pos } }); view.focus(); }, raw.indexOf('\n\n后文') + 1);
+    await page.keyboard.press('ArrowUp'); await expect(cell(2)).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(cell(1)).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(cell(0)).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(prose).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(cell(0)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(cell(1)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(cell(2)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(prose).toBeFocused();
+    expect(await content(page)).toBe(raw);
+    await cell(1, 1).focus(); await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowUp'); await expect(cell(0, 1)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(cell(1, 1)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(cell(2, 1)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(prose).toBeFocused(); expect(await content(page)).toBe(raw);
+    const adjacent = '```txt\ncode\n```\n| 首行 |\n| --- |\n| 尾行 |\n\n后文';
+    await setContent(page, adjacent);
+    const code = current(page).getByRole('textbox', { name: '代码块编辑区' });
+    await code.click(); await page.keyboard.press('Control+End'); await page.keyboard.press('ArrowDown'); await expect(cell(0)).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused(); expect(await content(page)).toBe(adjacent);
+    await prose.focus();
+    const long = '前文\n\n| 标题 |\n| --- |\n' + Array.from({ length: 150 }, (_, i) => `| 行${i + 1} |`).join('\n') + '\n\n后文';
+    await setContent(page, long);
+    await page.evaluate(pos => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: pos }, scrollIntoView: true }); view.focus(); }, long.indexOf('\n\n后文') + 1);
+    await page.keyboard.press('ArrowUp'); await expect(cell(150)).toBeFocused(); expect(await content(page)).toBe(long);
+    await prose.focus(); await setContent(page, '|  |\n| --- |'); await cell(0).focus();
+    await page.keyboard.press('ArrowUp'); await expect(prose).toBeFocused(); expect(await content(page)).toBe('\n\n|  |\n| --- |');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await expect(cell(0)).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(prose).toBeFocused(); expect(await content(page)).toBe('\n\n|  |\n| --- |\n\n');
+  } finally { await application.close(); }
+});
+
+test('折行表格只在单元格可见首末行跨区，Shift 选择和源码模式保持正常', async () => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 750, height: 750 }); window.show(); window.focus(); });
+    const raw = '前文\n\n| 首行 |\n| --- |\n| ' + '长文字与折行 '.repeat(45) + '|\n\n后文';
+    await setContent(page, raw);
+    const field = current(page).locator('td'); await field.focus(); await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowDown'); await expect(field).toBeFocused();
+    await expect.poll(() => page.evaluate(() => getSelection()?.anchorOffset ?? 0)).toBeGreaterThan(0);
+    const firstLine = await page.evaluate(() => getSelection()!.anchorOffset);
+    await page.keyboard.press('ArrowDown'); await expect(field).toBeFocused();
+    expect(await page.evaluate(() => getSelection()!.anchorOffset)).toBeGreaterThan(firstLine);
+    await page.keyboard.press('ArrowUp'); await expect(field).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(field).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(current(page).locator('th')).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(field).toBeFocused();
+    await page.keyboard.press('Shift+ArrowDown'); await expect(field).toBeFocused();
+    expect(await page.evaluate(() => getSelection()?.isCollapsed)).toBe(false); expect(await content(page)).toBe(raw);
+    await execute(page, 'toggle-source'); await page.keyboard.press('Control+Home'); await page.keyboard.press('ArrowDown');
+    await expect(current(page).locator('.md-table')).toHaveCount(0); expect(await content(page)).toBe(raw);
+  } finally { await application.close(); }
+});
+
+test('取消与恢复表头保留文字、选区和撤销，保存重启及 HTML 导出保持状态', async ({}, info) => {
+  const first = await launch(); let { application, page } = first;
+  const raw = '| 甲标题 | 乙标题 |\n| :---: | ---: |\n| **重点** | 乙数据 |\n| 尾行 | 末尾 |';
+  const hidden = '<!-- moye:table-header=off -->\n' + raw;
+  try {
+    await expect(page.locator('html')).toHaveAttribute('data-code-theme', 'theme');
+    await setContent(page, raw);
+    const firstCell = () => current(page).locator('.md-table tr').first().locator('th,td').first();
+    await firstCell().focus();
+    await firstCell().evaluate(cell => { getSelection()?.setBaseAndExtent(cell.firstChild!, 1, cell.firstChild!, 2); });
+    await current(page).getByRole('button', { name: '取消表头', exact: true }).click();
+    await expect(current(page).locator('th')).toHaveCount(0); expect(await content(page)).toBe(hidden);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('标');
+    await expect(firstCell()).toBeFocused(); await expect(firstCell()).toHaveCSS('text-align', 'center');
+    await page.keyboard.press('Control+z'); await expect(current(page).locator('th')).toHaveCount(2); expect(await content(page)).toBe(raw);
+    await page.keyboard.press('Control+Shift+z'); await expect(current(page).locator('th')).toHaveCount(0); expect(await content(page)).toBe(hidden);
+    await current(page).getByRole('button', { name: '恢复表头', exact: true }).click(); expect(await content(page)).toBe(raw);
+    await current(page).getByRole('button', { name: '取消表头', exact: true }).click();
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 800, height: 700 }); window.show(); window.focus(); });
+    for (const theme of ['light', 'workbuddy'] as const) {
+      await page.evaluate(theme => window.moye.updatePreferences({ theme }), theme);
+      if (theme === 'workbuddy') await native.evaluate(window => window.webContents.setZoomFactor(1.5));
+      await current(page).locator('.md-table').hover();
+      await expect.poll(() => current(page).getByRole('button', { name: '恢复表头', exact: true }).evaluate(element => {
+        const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+      })).toBe(true);
+      const png = await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64'));
+      await fs.writeFile(info.outputPath(`table-headerless-${theme}.png`), Buffer.from(png, 'base64'));
+    }
+    await native.evaluate(window => window.webContents.setZoomFactor(1));
+    const file = path.join(first.directory, '无表头.md'); await chooseSave(application, file); await execute(page, 'save-as');
+    await expect.poll(() => fs.readFile(file, 'utf8').catch(() => '')).toBe(hidden);
+    const htmlFile = path.join(first.directory, '无表头.html'); await chooseSave(application, htmlFile); await execute(page, 'export-html');
+    const html = await fs.readFile(htmlFile, 'utf8'); expect(html).toContain('<td style="text-align: center;">甲标题</td>'); expect(html).not.toContain('<th'); expect(html).not.toContain('moye:table-header');
+    await firstCell().focus(); await current(page).getByRole('button', { name: '− 行', exact: true }).click();
+    await expect(firstCell()).toContainText('重点'); expect(await content(page)).not.toContain('甲标题');
+    await page.keyboard.press('Control+z'); expect(await content(page)).toBe(hidden);
+    await application.close(); ({ application, page } = await launch(first.profile));
+    await expect(current(page).locator('th')).toHaveCount(0); expect(await content(page)).toBe(hidden);
+    await current(page).getByRole('button', { name: '恢复表头', exact: true }).focus(); await page.keyboard.press('Space');
+    await expect(current(page).locator('th')).toHaveCount(2); expect(await content(page)).toBe(raw);
   } finally { await application.close(); }
 });

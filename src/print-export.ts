@@ -66,10 +66,11 @@ export async function printHTML(source: string, title: string, host: Host, optio
       const table = document.createElement('table'), head = document.createElement('thead'), body = document.createElement('tbody');
       for (const [index, row] of (node.children ?? []).entries()) {
         const tr = document.createElement('tr');
-        for (const [column, cell] of (row.children ?? []).entries()) { const element = document.createElement(index ? 'td' : 'th'); element.style.textAlign = node.align?.[column] ?? ''; for (const child of cell.children ?? []) element.append(renderNode(child, host)); tr.append(element); }
-        (index ? body : head).append(tr);
+        for (const [column, cell] of (row.children ?? []).entries()) { const element = document.createElement(index || node.header === false ? 'td' : 'th'); element.style.textAlign = node.align?.[column] ?? ''; for (const child of cell.children ?? []) element.append(renderNode(child, host)); tr.append(element); }
+        (index || node.header === false ? body : head).append(tr);
       }
-      table.append(head, body); return table;
+      if (node.header !== false) table.append(head);
+      table.append(body); return table;
     }
     if (node.type === 'thematicBreak') return document.createElement('hr');
     const containers: Record<string, string> = { root: 'div', heading: `h${node.depth ?? 1}`, list: node.ordered ? 'ol' : 'ul', listItem: 'li', blockquote: 'blockquote', footnoteDefinition: 'aside' };
