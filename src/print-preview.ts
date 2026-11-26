@@ -4,7 +4,7 @@ import './themes/print-preview.css';
 import { printHTML } from './print-export';
 import { FontPicker } from './font-picker';
 import { icon } from './icons';
-import { printPrefix, printPreferences, optionsFromPreferences, copybookPreferences, type PrintSelection, type PrintOptions, type PrintPreferences, type PrintLayout } from '../shared/print';
+import { printPrefix, printPreferences, optionsFromPreferences, copybookPreferences, type CopybookOptions, type PrintSelection, type PrintOptions, type PrintPreferences, type PrintLayout } from '../shared/print';
 import type { DocumentView } from '../shared/types';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerURL;
@@ -30,13 +30,22 @@ export class PrintPreview {
   private selection?: PrintSelection;
   private selectionSnapshot!: DocumentView;
   private fontPicker: FontPicker;
+  private latinFontPicker: FontPicker;
+  private selectSource?: () => void;
+  private selectionDraft?: { id: string; options: CopybookOptions };
   constructor(private read: (id: string) => DocumentView | undefined, private media: (id: string, url: string) => string) {
     this.dialog.id = 'print-preview'; this.dialog.setAttribute('aria-label', '打印预览'); this.dialog.tabIndex = -1;
     this.dialog.innerHTML = `<header class="print-header"><div><strong>打印预览</strong><span id="print-document"></span></div><button id="print-close" aria-label="关闭打印预览">${icon('close')}</button></header>
-      <div class="print-body"><aside class="print-settings"><div id="print-standard-settings"><label>纸张与版式<select id="print-layout"><option value="portrait">A4 纵向 · 单栏</option><option value="landscape-two-column">A4 横向 · 双栏</option></select></label><label>代码配色<select id="print-color"><option value="mono">黑白省墨</option><option value="light">浅色语法高亮</option></select></label><label>代码字号 <span class="print-unit">pt</span><input id="print-font" type="number" min="8" max="12" step="0.5"></label><label class="print-checkbox"><input id="print-lines" type="checkbox">显示代码行号</label></div><div id="copybook-settings" hidden><label>内容范围<select id="copybook-scope"><option value="document">整篇文档</option><option value="selection">选中内容</option></select></label><div id="copybook-font-picker"></div><label>字号 <span class="print-unit">pt</span><input id="copybook-size" type="number" min="14" max="28" step="1" value="18"></label><label>字色深浅<select id="copybook-ink"><option value="light">浅</option><option value="medium">中</option><option value="dark">深</option></select></label></div><div id="print-stale" hidden><span id="print-stale-text">原文已更新</span><button id="print-refresh">刷新预览</button></div><button id="print-save" disabled>保存 PDF…</button><p id="print-status" role="alert" hidden></p></aside>
+      <div class="print-body"><aside class="print-settings"><div id="print-standard-settings"><label>纸张与版式<select id="print-layout"><option value="portrait">A4 纵向 · 单栏</option><option value="landscape-two-column">A4 横向 · 双栏</option></select></label><label>代码配色<select id="print-color"><option value="mono">黑白省墨</option><option value="light">浅色语法高亮</option></select></label><label>代码字号 <span class="print-unit">pt</span><input id="print-font" type="number" min="8" max="12" step="0.5"></label><label class="print-checkbox"><input id="print-lines" type="checkbox">显示代码行号</label></div><div id="copybook-settings" hidden><label>内容范围<select id="copybook-scope"><option value="document">整篇文档</option><option value="selection">选中内容</option></select></label><div id="copybook-selection-needed" hidden><p>请先在正文中选中文字。</p><button id="copybook-pick-selection" type="button">回正文选择</button></div><div id="copybook-font-picker"></div><div id="copybook-latin-font-picker"></div><label>字号 <span class="print-unit">pt</span><input id="copybook-size" type="number" min="14" max="28" step="1" value="18"></label><label>字色深浅<select id="copybook-ink"><option value="light">浅</option><option value="medium">中</option><option value="dark">深</option></select></label></div><div id="print-stale" hidden><span id="print-stale-text">原文已更新</span><button id="print-refresh">刷新预览</button></div><button id="print-save" disabled>保存 PDF…</button><p id="print-status" role="alert" hidden></p></aside>
       <section class="print-preview-area"><div class="print-toolbar"><div class="print-page-info"><span id="print-page-count"></span><span id="print-busy" aria-label="正在排版" role="status" hidden></span></div><label>缩放<select id="print-zoom" aria-label="预览缩放"><option value="fit">适合宽度</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option></select></label></div><div id="print-pages" tabindex="0" aria-label="PDF 页面预览"></div></section></div>`;
     document.body.append(this.dialog);
-    this.fontPicker = new FontPicker(this.get('#copybook-font-picker'), () => { if (this.dialog.open && this.copybook) this.schedule(); });
+    const fontChanged = () => { if (this.dialog.open && this.copybook) this.schedule(); };
+    this.fontPicker = new FontPicker(this.get('#copybook-font-picker'), 'copybook-family', '中文字体', 'chinese', fontChanged);
+    this.latinFontPicker = new FontPicker(this.get('#copybook-latin-font-picker'), 'copybook-latin-family', '英文字体', 'latin', fontChanged);
+    this.get('#copybook-pick-selection').onclick = () => {
+      this.selectionDraft = { id: this.snapshot.id, options: this.options().copybook! };
+      const select = this.selectSource; this.close(); select?.();
+    };
     for (const id of ['#copybook-size', '#copybook-ink', '#copybook-scope']) this.get(id).oninput = () => { this.observe(this.read(this.snapshot.id)); this.schedule(); };
     window.moye.onPdfFirstPage(page => {
       const request = this.request;
@@ -60,24 +69,23 @@ export class PrintPreview {
     this.dialog.addEventListener('close', () => { if (!this.dialog.open && this.worker) this.close(); });
   }
   private get<T extends HTMLElement = HTMLElement>(selector: string) { return this.dialog.querySelector<T>(selector)!; }
-  open(document: DocumentView, preferences?: PrintPreferences, returnFocus?: () => void, copybook?: { selection?: PrintSelection }) {
+  open(document: DocumentView, preferences?: PrintPreferences, returnFocus?: () => void, copybook?: { selection?: PrintSelection; select?: () => void }) {
     if (this.worker) { this.returnFocus = undefined; this.close(); }
     this.returnFocus = returnFocus;
-    this.copybook = !!copybook; this.selection = copybook?.selection; this.selectionSnapshot = { ...document };
+    this.copybook = !!copybook; this.selectSource = copybook?.select; this.selection = copybook?.selection; this.selectionSnapshot = { ...document };
     this.get('#print-standard-settings').hidden = this.copybook; this.get('#copybook-settings').hidden = !this.copybook;
     this.dialog.querySelector('.print-header strong')!.textContent = this.copybook ? '字帖预览' : '打印预览';
     this.dialog.setAttribute('aria-label', this.copybook ? '字帖预览' : '打印预览');
     this.get<HTMLSelectElement>('#copybook-scope').value = this.selection ? 'selection' : 'document';
-    this.get<HTMLOptionElement>('#copybook-scope option[value=selection]').disabled = !this.selection;
-    const settings = copybookPreferences(preferences?.copybook);
-    this.fontPicker.set(settings.font); this.get<HTMLInputElement>('#copybook-size').value = String(settings.fontPt);
+    const settings = copybookPreferences(this.selectionDraft?.id === document.id ? this.selectionDraft.options : preferences?.copybook); this.selectionDraft = undefined;
+    this.fontPicker.set(settings.font); this.latinFontPicker.set(settings.latinFont ?? ''); this.get<HTMLInputElement>('#copybook-size').value = String(settings.fontPt);
     this.get<HTMLSelectElement>('#copybook-ink').value = settings.ink;
     this.snapshot = { ...document }; this.preferences = printPreferences(preferences); const options = optionsFromPreferences(this.preferences); this.lastLayout = options.layout;
     this.get<HTMLSelectElement>('#print-layout').value = options.layout; this.get<HTMLSelectElement>('#print-color').value = options.color;
     this.get<HTMLInputElement>('#print-font').value = String(options.codeFontPt); this.get<HTMLInputElement>('#print-lines').checked = options.lineNumbers;
     this.worker = new pdfjs.PDFWorker(); void this.worker.promise.catch(() => {});
     this.get('#print-document').textContent = document.title; this.get('#print-stale').hidden = true; this.get('#print-page-count').textContent = ''; this.dialog.showModal(); this.dialog.focus({ preventScroll: true }); this.observe(document); this.schedule(0);
-    if (this.copybook) void this.fontPicker.load();
+    if (this.copybook) { void this.fontPicker.load(); void this.latinFontPicker.load(); }
   }
   private selectedScope() { return this.copybook && this.get<HTMLSelectElement>('#copybook-scope').value === 'selection'; }
   private inputDocument() { return this.selectedScope() ? this.selectionSnapshot : this.snapshot; }
@@ -90,7 +98,7 @@ export class PrintPreview {
   }
   documentId() { return this.snapshot?.id; }
   private rememberFont() { const input = this.get<HTMLInputElement>('#print-font'); if (input.checkValidity() && input.value !== '') this.preferences.fonts[this.lastLayout] = Number(input.value); }
-  private options(): PrintOptions { if (this.copybook) return { layout: 'portrait', color: 'mono', codeFontPt: 10, lineNumbers: false, copybook: { font: this.fontPicker.value(), fontPt: Number(this.get<HTMLInputElement>('#copybook-size').value), ink: this.get<HTMLSelectElement>('#copybook-ink').value as 'light' | 'medium' | 'dark' } }; return { layout: this.get<HTMLSelectElement>('#print-layout').value as PrintLayout, color: this.get<HTMLSelectElement>('#print-color').value as PrintOptions['color'], codeFontPt: Number(this.get<HTMLInputElement>('#print-font').value), lineNumbers: this.get<HTMLInputElement>('#print-lines').checked }; }
+  private options(): PrintOptions { if (this.copybook) return { layout: 'portrait', color: 'mono', codeFontPt: 10, lineNumbers: false, copybook: { font: this.fontPicker.value(), ...(this.latinFontPicker.value() ? { latinFont: this.latinFontPicker.value() } : {}), fontPt: Number(this.get<HTMLInputElement>('#copybook-size').value), ink: this.get<HTMLSelectElement>('#copybook-ink').value as 'light' | 'medium' | 'dark' } }; return { layout: this.get<HTMLSelectElement>('#print-layout').value as PrintLayout, color: this.get<HTMLSelectElement>('#print-color').value as PrintOptions['color'], codeFontPt: Number(this.get<HTMLInputElement>('#print-font').value), lineNumbers: this.get<HTMLInputElement>('#print-lines').checked }; }
   private schedule(delay = 400) {
     clearTimeout(this.timer); const generation = ++this.generation; this.id = ''; delete this.dialog.dataset.previewId; this.get<HTMLButtonElement>('#print-save').disabled = true; this.get<HTMLSelectElement>('#print-zoom').disabled = true;
     if (this.request) {
@@ -103,8 +111,11 @@ export class PrintPreview {
     this.dialog.dataset.generation = String(generation);
     this.message(''); this.get('#print-busy').hidden = false; this.get('#print-save').textContent = '正在生成…';
     this.get('#print-pages').style.setProperty('--paper-aspect', this.options().layout === 'portrait' ? '210 / 297' : '297 / 210');
+    const missingSelection = this.selectedScope() && !this.selection;
+    this.get('#copybook-selection-needed').hidden = !missingSelection; this.get('#print-pages').classList.toggle('print-no-selection', missingSelection);
+    if (missingSelection) { this.finishBusy(); return; }
     const input = this.get<HTMLInputElement>(this.copybook ? '#copybook-size' : '#print-font');
-    if (this.copybook && !this.fontPicker.valid()) { this.message('所选字体尚不可用，请选择可用字体或重试读取。'); this.finishBusy(); return; }
+    if (this.copybook && (!this.fontPicker.valid() || !this.latinFontPicker.valid())) { this.message('所选字体尚不可用，请选择可用字体或重试读取。'); this.finishBusy(); return; }
     if (!input.checkValidity() || input.value === '') { this.message(this.copybook ? '字号范围为 14–28pt，步长 1pt' : '字号范围为 8–12pt，步长 0.5pt'); this.finishBusy(); return; }
     this.rememberFont();
     this.timer = setTimeout(() => void this.generate(generation), delay);
@@ -159,7 +170,7 @@ export class PrintPreview {
     // Revoke the preview before that boundary so old tokens cannot still save.
     this.dispose(); this.dialog.close(); returnFocus?.();
   }
-  private dispose() { this.fontPicker.dispose(); this.generation++; clearTimeout(this.timer); this.request?.abort.abort(); this.clearPdf(); this.worker?.destroy(); this.worker = undefined; this.request = undefined; this.id = ''; delete this.dialog.dataset.previewId; void window.moye.releasePdf(); }
+  private dispose() { this.fontPicker.dispose(); this.latinFontPicker.dispose(); this.generation++; clearTimeout(this.timer); this.request?.abort.abort(); this.clearPdf(); this.worker?.destroy(); this.worker = undefined; this.request = undefined; this.id = ''; delete this.dialog.dataset.previewId; void window.moye.releasePdf(); }
   private clearPdf(preservePages = false) {
     this.paintGeneration++;
     this.observer?.disconnect(); for (const task of this.renders.values()) task.cancel(); this.renders.clear();

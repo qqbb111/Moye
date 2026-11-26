@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { copybookTree } from '../src/copybook';
 import { plainText, walk } from '../src/markdown';
 import { copybookPreferences, optionsFromPreferences, printPreferences, validatePrintOptions } from '../shared/print';
+import { copybookFontChoices, normalizeCopybookFont } from '../shared/copybook-fonts';
 
 test('字帖选择裁剪完整语法树，不泄露加粗标记或范围外文字', () => {
   const source = '# 操作系统\n\n甲**虚拟内存**乙\n\n后面的内容';
@@ -45,4 +46,14 @@ test('字帖参数校验与普通打印偏好独立，旧配置保持原默认�
   assert.deepEqual(validatePrintOptions(valid), valid);
   for (const patch of [{ font: '' }, { font: 'bad\nfont' }, { fontPt: 13 }, { fontPt: 18.5 }, { fontPt: Infinity }, { ink: 'blue' }]) assert.throws(() => validatePrintOptions({ ...valid, copybook: { ...valid.copybook, ...patch } }));
   assert.throws(() => validatePrintOptions({ ...valid, layout: 'landscape-two-column' }));
+  assert.deepEqual(validatePrintOptions({ ...valid, copybook: { ...valid.copybook, latinFont: 'Segoe Print' } }).copybook?.latinFont, 'Segoe Print');
+  for (const latinFont of ['', 'bad\nfont', 1, null]) assert.throws(() => validatePrintOptions({ ...valid, copybook: { ...valid.copybook, latinFont } }));
+});
+
+test('中英文练字字体按用途精简，系统文楷旧设置合并到内置字体', () => {
+  const installed = ['微软雅黑', '爱奇艺黑体', 'Arial', '华文行楷', 'STXingkai', '霞鹜文楷', 'Segoe Print', 'Ink Free'];
+  assert.deepEqual(copybookFontChoices('chinese', installed).map(font => font.value), ['Moye WenKai', '华文行楷']);
+  assert.deepEqual(copybookFontChoices('latin', installed).map(font => font.value), ['', 'Moye WenKai', 'Segoe Print', 'Ink Free']);
+  assert.equal(normalizeCopybookFont('霞鹜文楷'), 'Moye WenKai');
+  assert.equal(copybookFontChoices('chinese', []).length, 1);
 });

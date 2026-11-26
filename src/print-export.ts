@@ -95,6 +95,23 @@ export async function printHTML(source: string, title: string, host: Host, optio
     for (const block of article.querySelectorAll('p,h1,h2,h3,h4,h5,h6')) {
       if (!block.closest('table,pre') && !block.querySelector('img,svg,.katex-display')) block.classList.add('copybook-text');
     }
+    if (options.copybook.latinFont) {
+      // 仅分配正文中的拉丁文字、数字和英文标点；代码与公式保留参考样式。
+      const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        if (node.parentElement?.closest('.copybook-text') && !node.parentElement.closest('code,.katex')) texts.push(node);
+      }
+      for (const text of texts) {
+        const fragment = document.createDocumentFragment(); let offset = 0;
+        for (const part of text.data.matchAll(/[\p{Script=Latin}\u0020-\u007e][\p{Script=Latin}\p{M}\u0020-\u007e]*/gu)) {
+          fragment.append(text.data.slice(offset, part.index));
+          const latin = document.createElement('span'); latin.className = 'copybook-latin'; latin.textContent = part[0]; fragment.append(latin);
+          offset = part.index + part[0].length;
+        }
+        if (offset) { fragment.append(text.data.slice(offset)); text.replaceWith(fragment); }
+      }
+    }
   }
   const safeTitle = document.createElement('title'); safeTitle.textContent = title;
   const geometry = printGeometry(options.layout), font = options.codeFontPt, maxHeight = geometry.heightMm - geometry.topMm - geometry.bottomMm;

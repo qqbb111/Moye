@@ -55,10 +55,12 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
   let copybookFont: string | undefined;
   if (options.copybook) {
     requirePrintFont(options.copybook.font);
+    if (options.copybook.latinFont) requirePrintFont(options.copybook.latinFont);
     copybookFont = await bundledWenkai(); signal.throwIfAborted();
     // Windows 枚举的是字体家族名；local() 查找完整字面名/PostScript 名，
     // 两者不一定相同（如系统安装的“霞鹜文楷”）。直接按家族名选择字体。
-    const local = options.copybook.font === COPYBOOK_FONT ? '' : `.copybook-text{font-family:${cssString(options.copybook.font)},'Moye WenKai','Microsoft YaHei',sans-serif}`;
+    const family = (font: string) => `${cssString(font)},'Moye WenKai','Microsoft YaHei',sans-serif`;
+    const local = `.copybook-text{font-family:${family(options.copybook.font)}}` + (options.copybook.latinFont ? `.copybook-latin{font-family:${family(options.copybook.latinFont)}}` : '');
     html = html.replace(/<\/head>/i, `<style>${local}body{width:186mm}</style></head>`);
   }
   // Margin boxes avoid Electron's separate header/footer renderer on each page.
@@ -87,9 +89,11 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
       await document.fonts.ready;
       if (${!!options.copybook}) {
         try {
-          const faces = await document.fonts.load(${JSON.stringify(`${options.copybook?.fontPt ?? 18}pt ${cssString(options.copybook?.font ?? COPYBOOK_FONT)}`)});
-          // 系统字体不注册为 FontFace，正常加载时也可能返回空列表。
-          if ((${options.copybook?.font === COPYBOOK_FONT} && !faces.length) || faces.some(face => face.status !== 'loaded')) throw new Error('Font unavailable');
+          for (const font of ${JSON.stringify([...new Set([options.copybook?.font, options.copybook?.latinFont].filter((font): font is string => !!font))].map(font => ({ rule: `${options.copybook?.fontPt ?? 18}pt ${cssString(font)}`, bundled: font === COPYBOOK_FONT })))}) {
+            const faces = await document.fonts.load(font.rule);
+            // 系统字体不注册为 FontFace，正常加载时也可能返回空列表。
+            if ((font.bundled && !faces.length) || faces.some(face => face.status !== 'loaded')) throw new Error('Font unavailable');
+          }
         } catch { throw new Error('所选本机字体加载失败，请重新选择字体或使用内置霞鹜文楷'); }
       }
       const images = Array.from(document.images);

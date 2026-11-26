@@ -27,7 +27,10 @@ const test = base.extend<{ desktop: { application: ElectronApplication; page: Pa
     }
   },
 });
-async function execute(page: Page, command: string) { await page.evaluate(command => (window as any).__editor.execute(command), command); }
+async function execute(page: Page, command: string) {
+  if (command === 'export-copybook') { await page.getByRole('button', { name: '文件', exact: true }).click(); await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click(); }
+  else await page.evaluate(command => (window as any).__editor.execute(command), command);
+}
 async function setContent(page: Page, source: string) { await page.evaluate(source => (window as any).__editor.setContent(source), source); }
 async function ready(page: Page) { await expect.poll(async () => await page.locator('#print-save').isEnabled() ? 'ready' : await page.locator('#print-status').textContent() || 'loading', { timeout: 30000 }).toBe('ready'); await expect(page.locator('#print-pages canvas[data-ready=true]').first()).toBeVisible(); }
 async function preview(application: ElectronApplication, page: Page) {
@@ -59,12 +62,11 @@ test('字帖实际 PDF 保留知识内容、横线和参考块，字体设置保
   expect(text.match(/缓存提高访问效率/g)?.length).toBe(30);
   await fs.writeFile(info.outputPath('wenkai.pdf'), Buffer.from(initial.bytes));
   await page.screenshot({ path: info.outputPath('wenkai.png') });
-  // Real installed fonts, using the same searchable keyboard control as users.
+  // 通过实际文件菜单和普通下拉框验证系统练字字体。
   const fonts = await page.evaluate(async () => (await window.moye.listSystemFonts()).fonts);
   expect(fonts.length).toBeGreaterThan(0);
-  const family = fonts.includes('华文行楷') ? '华文行楷' : fonts.includes('楷体') ? '楷体' : fonts[0];
-  await page.locator('#copybook-family').fill(family);
-  await page.getByRole('option', { name: family, exact: true }).click();
+  const family = fonts.includes('华文行楷') ? '华文行楷' : fonts.includes('楷体') ? '楷体' : 'Moye WenKai';
+  await page.locator('#copybook-family').selectOption(family);
   await page.locator('#copybook-size').fill('20'); await page.locator('#copybook-ink').selectOption('dark'); await ready(page);
   const selected = await preview(application, page); expect(selected.options.copybook.font).toBe(family);
   await fs.writeFile(info.outputPath('xingkai.pdf'), Buffer.from(selected.bytes));
@@ -93,14 +95,14 @@ test('字帖选区快照、空内容、字体故障和快速切换不会保存�
   await page.locator('#copybook-size').fill('13'); await expect(page.locator('#print-save')).toBeDisabled(); await expect(page.locator('#print-status')).toContainText('14–28');
   await page.locator('#copybook-size').fill('16'); await page.locator('#copybook-size').fill('28'); await page.locator('#copybook-size').fill('18'); await ready(page);
   expect((await preview(application, page)).options.copybook.fontPt).toBe(18);
-  await page.locator('#copybook-family').focus(); await page.keyboard.press('Escape'); await expect(page.locator('#copybook-font-list')).toBeHidden(); await expect(page.locator('#print-preview')).toBeVisible();
+  await page.locator('#copybook-family').click(); await page.keyboard.press('Escape'); await expect.poll(() => page.locator('#copybook-family').evaluate(element => element.matches(':open'))).toBe(false); await expect(page.locator('#print-preview')).toBeVisible();
   await page.keyboard.press('Escape');
   await setContent(page, ''); await execute(page, 'export-copybook'); await expect(page.locator('#print-status')).toContainText('没有可导出'); await expect(page.locator('#print-save')).toBeDisabled();
   await page.keyboard.press('Escape');
   await application.evaluate(({ ipcMain }) => { ipcMain.removeHandler('fonts:list'); ipcMain.handle('fonts:list', () => ({ fonts: [], message: '字体读取测试失败' })); });
   await setContent(page, '字体读取失败时，内置文楷仍然可用。'); await execute(page, 'export-copybook'); await ready(page);
-  await expect(page.locator('.copybook-font-notice')).toContainText('字体读取测试失败');
-  await page.locator('#copybook-family').fill('不存在的字体'); await expect(page.locator('.copybook-font-empty')).toBeVisible(); await page.keyboard.press('Tab'); await expect(page.locator('#copybook-family')).toHaveValue('霞鹜文楷（内置）');
+  await expect(page.locator('#copybook-font-picker .copybook-font-notice')).toContainText('字体读取测试失败');
+  await expect(page.locator('#copybook-family option')).toHaveCount(1); await expect(page.locator('#copybook-family')).toHaveValue('Moye WenKai');
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.moye.updatePreferences({ print: { layout: 'portrait', color: 'mono', lineNumbers: true, fonts: { portrait: 10, 'landscape-two-column': 9 }, copybook: { font: '缺失的测试字体', fontPt: 18, ink: 'medium' } } }));
   await execute(page, 'export-copybook'); await expect(page.locator('#print-save')).toBeDisabled(); await expect(page.locator('#print-status')).toContainText('所选字体');
@@ -142,10 +144,11 @@ test('字帖长段落逐行分页，主题和缩放下控件可用', async ({ de
       await native.evaluate((window, scale) => { window.setBounds({ width: 1000, height: 800 }); window.webContents.setZoomFactor(scale); }, scale);
       await expect.poll(() => page.locator('#print-preview').evaluate(element => { const r = element.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1; })).toBe(true);
       await expect(page.locator('#print-save')).toBeVisible();
-      await page.locator('#copybook-family').click(); await page.locator('#copybook-family').fill('文楷');
-      await expect(page.getByRole('option', { name: '霞鹜文楷（内置）', exact: true })).toBeVisible();
+      await expect.poll(() => page.locator('#print-save').evaluate(button => { const r = button.getBoundingClientRect(), area = button.closest('.print-settings')!.getBoundingClientRect(); return r.top >= area.top && r.bottom <= area.bottom; })).toBe(true);
+      await page.locator('#copybook-family').click();
+      await expect(page.locator('#copybook-family').getByRole('option', { name: '霞鹜文楷（内置）', exact: true })).toBeVisible();
       await page.keyboard.press('Escape'); await page.locator('#print-pages').focus();
-      await expect(page.locator('#copybook-font-list')).toBeHidden();
+      await expect.poll(() => page.locator('#copybook-family').evaluate(element => element.matches(':open'))).toBe(false);
       await expect.poll(() => page.locator('#print-pages').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       const screenshot = await native.evaluate(async window => (await window.webContents.capturePage()).toPNG().toString('base64'));
@@ -154,7 +157,7 @@ test('字帖长段落逐行分页，主题和缩放下控件可用', async ({ de
   }
 });
 
-test('字帖断网时内置字体、系统文楷与行楷均可预览并保存', async ({ desktop: { application, page, directory } }, info) => {
+test('字帖断网时精选中文字体均可预览并保存', async ({ desktop: { application, page, directory } }, info) => {
   test.setTimeout(120000);
   await application.evaluate(({ session }) => {
     (globalThis as any).__copybookNetworkRequests = [];
@@ -166,15 +169,13 @@ test('字帖断网时内置字体、系统文楷与行楷均可预览并保存',
   await page.getByRole('button', { name: '文件', exact: true }).click();
   await page.getByRole('menuitem', { name: '导出字帖…', exact: true }).click(); await ready(page);
   const fonts = await page.evaluate(async () => (await window.moye.listSystemFonts()).fonts);
-  const families = ['霞鹜文楷', '华文行楷'].filter(font => fonts.includes(font));
-  if (!families.length) families.push(fonts[0]);
-  for (const family of ['霞鹜文楷（内置）', ...families]) {
-    await page.locator('#copybook-family').fill(family);
-    await page.getByRole('option', { name: family, exact: true }).click(); await ready(page);
+  const families = ['华文行楷', '楷体'].filter(font => fonts.includes(font));
+  for (const family of ['Moye WenKai', ...families]) {
+    await page.locator('#copybook-family').selectOption(family); await ready(page);
     const result = await preview(application, page);
     expect((await pdfText(result.bytes)).join('')).toContain('进程隔离保护独立地址空间');
     const fontNames = [...Buffer.from(result.bytes).toString('latin1').matchAll(/\/BaseFont\s*\/([^\s/]+)/g)].map(match => match[1]).join(',');
-    if (family.includes('霞鹜文楷')) expect(fontNames).toContain('LXGWWenKai');
+    if (family === 'Moye WenKai') expect(fontNames).toContain('LXGWWenKai');
     if (family === '华文行楷') expect(fontNames).toContain('STXingkai');
     await fs.writeFile(info.outputPath(`${family}.pdf`), Buffer.from(result.bytes));
     await page.screenshot({ path: info.outputPath(`${family}.png`) });
@@ -183,5 +184,68 @@ test('字帖断网时内置字体、系统文楷与行楷均可预览并保存',
   await application.evaluate(({ dialog }, filePath) => { (dialog as any).showSaveDialog = async () => ({ canceled: false, filePath }); }, destination);
   await page.locator('#print-save').click(); await expect(page.locator('#print-preview')).toBeHidden();
   expect((await fs.readFile(destination)).subarray(0, 5).toString()).toBe('%PDF-');
+  expect(await application.evaluate(() => (globalThis as any).__copybookNetworkRequests)).toEqual([]);
+});
+
+test('选中内容可回正文选择，文件菜单保留选区及临时字帖设置', async ({ desktop: { application, page } }, info) => {
+  const content = '只导出这一句\n\n这部分不应导出';
+  await setContent(page, content); await execute(page, 'export-copybook'); await ready(page);
+  await page.locator('#copybook-size').fill('22');
+  await page.locator('#copybook-scope').selectOption('selection');
+  await expect(page.locator('#copybook-scope')).toHaveValue('selection');
+  await expect(page.locator('#print-save')).toBeDisabled();
+  await expect(page.getByRole('button', { name: '回正文选择' })).toBeVisible();
+  await expect(page.locator('#print-pages canvas')).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('choose-selection.png') });
+  await page.getByRole('button', { name: '回正文选择' }).click();
+  await expect(page.locator('#print-preview')).toBeHidden();
+  const editor = page.locator('.editor-slot:not([hidden]) > .markdown-editor .cm-content').first();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Control+Home'); await page.keyboard.press('Shift+End');
+  await execute(page, 'export-copybook'); await ready(page);
+  await expect(page.locator('#copybook-scope')).toHaveValue('selection'); await expect(page.locator('#copybook-size')).toHaveValue('22');
+  const text = (await pdfText((await preview(application, page)).bytes)).join('');
+  expect(text).toContain('只导出这一句'); expect(text).not.toContain('这部分不应导出');
+  await page.keyboard.press('Escape'); await expect(editor).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__editor.content())).toBe(content);
+});
+
+test('中英文分别使用练字字体且离线可用，普通下拉框支持鼠标与上下键', async ({ desktop: { application, page, directory } }, info) => {
+  await application.evaluate(({ session }) => {
+    (globalThis as any).__copybookNetworkRequests = [];
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      (globalThis as any).__copybookNetworkRequests.push(details.url); callback({ cancel: true });
+    });
+  });
+  const phrase = '中文知识要点：Process 123 C++ café. 中文继续。';
+  await setContent(page, '# 中文与 English\n\n' + phrase.repeat(20) + '\n\n```cpp\nint value = 42;\n```');
+  await execute(page, 'export-copybook'); await ready(page);
+  const chinese = page.getByLabel('中文字体', { exact: true }), latin = page.getByLabel('英文字体', { exact: true });
+  await expect(chinese).toHaveCSS('cursor', 'pointer'); await expect(latin).toHaveCSS('cursor', 'pointer');
+  await expect.poll(() => chinese.locator('option:not([disabled])').count()).toBeGreaterThan(1);
+  expect(await chinese.locator('option').allTextContents()).not.toContain('Arial');
+  expect(await chinese.locator('option').count()).toBeLessThanOrEqual(5);
+  expect(await latin.locator('option').count()).toBeLessThanOrEqual(6);
+  await chinese.click(); await expect(chinese).toHaveJSProperty('tagName', 'SELECT');
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await ready(page);
+  await expect(chinese).not.toHaveValue('Moye WenKai');
+  await chinese.selectOption('Moye WenKai');
+  const available = await latin.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
+  const family = available.includes('Segoe Print') ? 'Segoe Print' : available.includes('Ink Free') ? 'Ink Free' : 'Moye WenKai';
+  await latin.selectOption(family); await ready(page);
+  const result = await preview(application, page); expect(result.options.copybook.latinFont).toBe(family);
+  const text = (await pdfText(result.bytes)).join(''); expect(text.match(/中文知识要点/g)?.length).toBe(20); expect(text).toContain('Process 123 C++ café.'); expect(text).toContain('int value = 42;');
+  const names = [...Buffer.from(result.bytes).toString('latin1').matchAll(/\/BaseFont\s*\/([^\s/]+)/g)].map(match => match[1]).join(',');
+  expect(names).toContain('LXGWWenKai'); if (family === 'Segoe Print') expect(names).toContain('SegoePrint');
+  await fs.writeFile(info.outputPath('bilingual.pdf'), Buffer.from(result.bytes));
+  await page.screenshot({ path: info.outputPath('bilingual.png') });
+  await page.evaluate(() => window.moye.updatePreferences({ theme: 'dark' }));
+  await latin.click(); await page.screenshot({ path: info.outputPath('dropdown-dark.png') }); await page.keyboard.press('Escape');
+  await expect(page.locator('#print-preview')).toBeVisible();
+  const destination = path.join(directory, '中英文字帖.pdf');
+  await application.evaluate(({ dialog }, filePath) => { (dialog as any).showSaveDialog = async () => ({ canceled: false, filePath }); }, destination);
+  await page.locator('#print-save').click(); await expect(page.locator('#print-preview')).toBeHidden();
+  await execute(page, 'export-copybook'); await ready(page); await expect(latin).toHaveValue(family);
+  await latin.selectOption(''); await ready(page); expect((await preview(application, page)).options.copybook.latinFont).toBeUndefined();
   expect(await application.evaluate(() => (globalThis as any).__copybookNetworkRequests)).toEqual([]);
 });
