@@ -475,3 +475,7 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
   background: color-mix(in srgb, var(--ui-accent) 13%, transparent);
 }
 .table-toolbar button:focus-visible { outline-color: var(--ui-accent); outline-offset: -2px; }
+
+.md-arrow { display: inline-block; max-width: 100%; padding-inline: .16em; vertical-align: baseline; color: inherit; }
+.md-arrow .katex { font-size: 1.08em; color: inherit; }
+.md-arrow .katex .text { font-family: inherit; }

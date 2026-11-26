@@ -32,6 +32,10 @@ export function copybookTree(source: string, selection?: PrintSelection): Markdo
       return { ...node, children, ...(node.ordered ? { start: (node.start ?? 1) + Math.max(0, skipped) } : {}) };
     }
     const raw = source.slice(start, end);
+    if (node.type === 'inlineArrow') {
+      // A partial source selection must not include an unselected label.
+      return { type: 'text', value: source.slice(Math.max(from, start), Math.min(to, end)) };
+    }
     if (node.type === 'code') {
       const lines = raw.split('\n'), valueLines = (node.value ?? '').split('\n'), fenced = /^(`{3,}|~{3,})/.test(raw);
       let offset = start + (fenced ? lines[0].length + 1 : 0), text = '';

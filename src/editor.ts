@@ -14,6 +14,7 @@ import { attachGithubHighlighting, githubTokens, tokenizeGithub } from './github
 import { copyIcon, checkIcon } from './code-icons';
 import { icon, type IconName } from './icons';
 import { textEdits, toggleMarkup, clearMarkup, tidyChineseMarkdown } from '../shared/markdown-tools';
+import { ARROWS, arrowLatex, type Arrow } from './arrows';
 
 const sourceEffect = StateEffect.define<boolean>();
 const compositionEffect = StateEffect.define<boolean>();
@@ -286,7 +287,15 @@ function enterBlockFromProse(view: EditorView, ast: MarkdownNode, forward: boole
   }
   return true;
 }
+function renderArrow(arrow: Arrow) {
+  const element = document.createElement('span'); element.className = 'md-arrow'; element.dataset.arrow = arrow.symbol;
+  element.setAttribute('role', 'math');
+  element.setAttribute('aria-label', [ARROWS[arrow.symbol].name, arrow.above && `上方：${arrow.above}`, arrow.below && `下方：${arrow.below}`].filter(Boolean).join('，'));
+  element.innerHTML = katex.renderToString(arrowLatex(arrow), { throwOnError: false, strict: 'ignore', trust: false });
+  return element;
+}
 export function renderNode(node: MarkdownNode, host: Host): Node {
+  if (node.type === 'inlineArrow' && node.arrow) return renderArrow(node.arrow);
   if (node.type === 'text') { const text = node.value ?? ''; if (!/==[^=\n]+==/.test(text)) return document.createTextNode(text); const fragment = document.createDocumentFragment(); let previous = 0; for (const match of text.matchAll(/==([^=\n]+)==/g)) { fragment.append(document.createTextNode(text.slice(previous, match.index))); const mark = document.createElement('mark'); mark.className = 'md-highlight'; mark.textContent = match[1]; fragment.append(mark); previous = match.index! + match[0].length; } fragment.append(document.createTextNode(text.slice(previous))); return fragment; }
   if (node.type === 'html') { const span = document.createElement('span'); span.innerHTML = DOMPurify.sanitize(node.value ?? ''); return span; }
   if (node.type === 'inlineMath' || node.type === 'math') { const span = document.createElement('span'); span.innerHTML = katex.renderToString(node.value ?? '', { throwOnError: false, displayMode: node.type === 'math', strict: 'ignore', trust: false }); return span; }
@@ -312,6 +321,7 @@ class InlineWidget extends WidgetType {
   constructor(readonly kind: string, readonly content: string, readonly host: Host) { super(); }
   eq(other: InlineWidget) { return other.kind === this.kind && other.content === this.content; }
   toDOM() {
+    if (this.kind === 'arrow') { const element = renderArrow(JSON.parse(this.content)); element.title = '点击编辑箭头'; return element; }
     const element = document.createElement('span'); element.className = `md-${this.kind}`;
     if (this.kind === 'math') element.innerHTML = katex.renderToString(this.content, { throwOnError: false, strict: 'ignore', trust: false });
     else if (this.kind === 'image') { const [url, alt] = JSON.parse(this.content); const image = document.createElement('img'); image.src = this.host.media(url); image.alt = alt; element.append(image); }
@@ -684,6 +694,7 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
       if (!active(from, to)) { hide(from, innerFrom); hide(innerTo, to); }
     }
     if (node.type === 'inlineMath' && !active(from, to)) { ranges.push(Decoration.replace({ widget: new InlineWidget('math', node.value ?? '', host) }).range(from, to)); return; }
+    if (node.type === 'inlineArrow' && !active(from, to)) { ranges.push(Decoration.replace({ widget: new InlineWidget('arrow', JSON.stringify(node.arrow), host) }).range(from, to)); return; }
     if (node.type === 'image' && !active(from, to)) { ranges.push(Decoration.replace({ widget: new InlineWidget('image', JSON.stringify([node.url, node.alt]), host) }).range(from, to)); return; }
     if (node.type === 'footnoteReference' && !active(from, to)) { ranges.push(Decoration.replace({ widget: new InlineWidget('footnote', JSON.stringify([node.identifier, footnotes.get(node.identifier!) ?? '']), host) }).range(from, to)); return; }
     if (node.type === 'footnoteDefinition') { line(from, 'md-footnote-definition'); const prefix = /^\[\^[^\]]+\]:\s*/.exec(raw); if (prefix && !active(from, to)) hide(from, from + prefix[0].length); }
@@ -1054,10 +1065,13 @@ export class MarkdownEditor {
         click(event) { const target = (event.target as HTMLElement).closest<HTMLElement>('[data-href]'); if (target && (event.ctrlKey || event.metaKey)) { event.preventDefault(); host.link(target.dataset.href!); return true; } return false; }
       }),
       EditorView.inputHandler.of((view, from, to, text) => {
-        if (view.compositionStarted || view.state.field(compositionField) || text.length !== 1) return false;
+        if (view.compositionStarted || text.length !== 1) return false;
+        // Preview stays frozen briefly after IME commit, but a subsequent typed
+        // closing brace must still step over its existing paired character.
+        const next = view.state.sliceDoc(to, to + 1); if (from === to && /[)\]}"'`]/.test(text) && next === text) { view.dispatch({ selection: { anchor: to + 1 } }); return true; }
+        if (view.state.field(compositionField)) return false;
         if (text === '=' && from !== to) return host.highlightWithEquals?.() !== false ? highlightSelection(view) : false;
         const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`', '*': '*', '~': '~', '=': '=', '^': '^' };
-        const next = view.state.sliceDoc(to, to + 1); if (from === to && /[)\]}"'`]/.test(text) && next === text) { view.dispatch({ selection: { anchor: to + 1 } }); return true; }
         if (!pairs[text]) return false;
         if (from === to && ['*', '~', '=', '^', '`'].includes(text)) return false;
         if (from === to && /[\p{L}\p{N}]/u.test(next)) return false;

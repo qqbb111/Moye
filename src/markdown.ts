@@ -2,14 +2,15 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
+import { remarkArrows, type Arrow } from './arrows';
 
 export interface MarkdownNode {
   type: string; value?: string; depth?: number; lang?: string; url?: string; alt?: string;
   checked?: boolean | null; ordered?: boolean; start?: number; align?: Array<string | null>; header?: boolean;
-  identifier?: string; children?: MarkdownNode[];
+  identifier?: string; children?: MarkdownNode[]; arrow?: Arrow;
   position?: { start: { offset: number; line: number }; end: { offset: number; line: number } };
 }
-const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath);
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkArrows);
 export const TABLE_WITHOUT_HEADER = '<!-- moye:table-header=off -->';
 export const startOf = (node: MarkdownNode) => node.position?.start.offset ?? 0;
 export const endOf = (node: MarkdownNode) => node.position?.end.offset ?? 0;

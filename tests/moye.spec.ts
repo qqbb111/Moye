@@ -3154,3 +3154,119 @@ test('取消与恢复表头保留文字、选区和撤销，保存重启及 HTML
     await expect(current(page).locator('th')).toHaveCount(2); expect(await content(page)).toBe(raw);
   } finally { await application.close(); }
 });
+
+test('箭头简写在正文、列表和表格中即时排版，深浅主题及长标注不溢出', async ({}, info) => {
+  const { application, page } = await launch();
+  const raw = '# 知识之间的联系\n\n输入 --> 输出，结论 <==> 条件，正向 /==/ 逆向。\n\n原料 -->{加热}{催化剂} 产品\n\n状态 A <==>{充分条件}{必要条件} 状态 B\n\n平衡 /==/{正向反应}{逆向反应} 平衡\n\n- **向左 <--{返回}，向右 ==>{推出}，反向 <=={}{依据}，双向 <-->{联系}**\n\n| 过程 | 关系 |\n| --- | --- |\n| 条件 | -->{中文标注}{English text} |\n\n长标注 -->{' + '这是一段用于解释知识点之间关联的较长标注'.repeat(2) + '}{long annotation with symbols & 100%}\n\n继续记录';
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 900, height: 900 }); window.show(); window.focus(); });
+    await setContent(page, raw); const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
+    await prose.focus(); await page.keyboard.press('Control+End');
+    await expect(current(page).locator('.md-arrow')).toHaveCount(12); await expect(current(page).locator('.katex-error')).toHaveCount(0);
+    await expect(current(page).locator('.md-arrow[data-arrow="/==/"]').nth(1)).toHaveAttribute('aria-label', '上下反向箭头，上方：正向反应，下方：逆向反应');
+    for (const theme of ['light', 'workbuddy'] as const) {
+      await page.evaluate(theme => window.moye.updatePreferences({ theme }), theme);
+      await current(page).locator('.md-h1').scrollIntoViewIfNeeded(); await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: info.outputPath(`arrows-${theme}.png`) });
+      const long = current(page).locator('.md-arrow').last(); await long.scrollIntoViewIfNeeded();
+      await expect.poll(() => long.evaluate(element => {
+        const arrow = element.getBoundingClientRect(), scroller = element.closest('.cm-scroller')!.getBoundingClientRect();
+        return arrow.left >= scroller.left && arrow.right <= scroller.right;
+      })).toBe(true);
+      await page.screenshot({ path: info.outputPath(`arrows-long-${theme}.png`) });
+      expect(await content(page)).toBe(raw);
+    }
+    await native.evaluate(window => { window.setBounds({ width: 760, height: 800 }); window.webContents.setZoomFactor(1.25); });
+    const long = current(page).locator('.md-arrow').last(); await long.scrollIntoViewIfNeeded(); await expect(long).toBeInViewport();
+    await expect.poll(() => long.evaluate(element => {
+      const arrow = element.getBoundingClientRect(), scroller = element.closest('.cm-scroller')!.getBoundingClientRect();
+      return arrow.left >= scroller.left && arrow.right <= scroller.right;
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath('arrows-narrow-zoom.png') });
+    await execute(page, 'toggle-source'); await expect(current(page).locator('.md-arrow')).toHaveCount(0); expect(await content(page)).toBe(raw);
+  } finally { await application.close(); }
+});
+
+test('键入箭头与花括号标注不吞字，中文组字、点击修改和撤销保持原文', async () => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.show(); window.focus(); });
+    await setContent(page, '开始 '); const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
+    await prose.focus(); await page.keyboard.press('Control+End'); await page.keyboard.type('-->{');
+    expect(await content(page)).toBe('开始 -->{}');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'zhengxiang', selectionStart: 9, selectionEnd: 9 });
+    await expect(current(page).locator('.md-arrow')).toHaveCount(0);
+    await cdp.send('Input.insertText', { text: '正向' }); await page.keyboard.type('}{'); await page.keyboard.insertText('条件'); await page.keyboard.type('} 完成');
+    const raw = '开始 -->{正向}{条件} 完成'; expect(await content(page)).toBe(raw);
+    await expect(current(page).locator('.md-arrow')).toHaveCount(1);
+    await current(page).locator('.md-arrow').click(); await expect(current(page).locator('.md-arrow')).toHaveCount(0);
+    await page.evaluate(position => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: position } }); view.focus(); }, raw.indexOf('正向') + 2);
+    await page.keyboard.insertText('反应'); expect(await content(page)).toBe(raw.replace('正向', '正向反应'));
+    await page.keyboard.press('Control+z'); expect(await content(page)).toBe(raw);
+    await page.keyboard.press('Control+End'); await expect(current(page).locator('.md-arrow')).toHaveCount(1);
+    await page.evaluate(({ from, to }) => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: from, head: to } }); view.focus(); }, { from: raw.indexOf('-->'), to: raw.indexOf(' 完成') });
+    await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe('-->{正向}{条件}');
+    await prose.focus(); await setContent(page, '未完成 -->{上方}{下方'); await page.keyboard.press('Control+End'); await page.keyboard.type(' 内容');
+    expect(await content(page)).toBe('未完成 -->{上方}{下方 内容'); await expect(current(page).locator('.md-arrow')).toHaveCount(0);
+  } finally { await application.close(); }
+});
+
+test('箭头保存重启和 HTML 导出保留上下文字，代码与转义简写保持原样', async ({}, info) => {
+  const first = await launch(); let { application, page } = first;
+  const raw = '甲 -->{上方}{下方} 乙，丙 <==>{必要}{充分} 丁，正 /==/{forward}{reverse} 反。\n\n`-->{代码}` 与 \\-->{原样}\n\n```txt\n<==>{code}\n```\n\n公式 $x^2$\n\n结尾';
+  try {
+    await setContent(page, raw); await current(page).locator('.markdown-editor > .cm-scroller > .cm-content').focus(); await page.keyboard.press('Control+End');
+    await expect(current(page).locator('.md-arrow')).toHaveCount(3);
+    const file = path.join(first.directory, '箭头笔记.md'); await chooseSave(application, file); await execute(page, 'save-as');
+    await expect.poll(() => fs.readFile(file, 'utf8').catch(() => '')).toBe(raw);
+    const htmlFile = path.join(first.directory, '箭头笔记.html'); await chooseSave(application, htmlFile); await execute(page, 'export-html');
+    const html = await fs.readFile(htmlFile, 'utf8');
+    const parsed = await page.evaluate(html => { const doc = new DOMParser().parseFromString(html, 'text/html'); return { arrows: doc.querySelectorAll('.md-arrow').length, math: doc.querySelectorAll('.md-arrow math').length, code: doc.querySelector('pre')?.textContent, captions: [...doc.querySelectorAll('.md-arrow')].map(element => element.getAttribute('aria-label')) }; }, html);
+    expect(parsed.arrows).toBe(3); expect(parsed.math).toBe(3); expect(parsed.code).toContain('<==>{code}'); expect(parsed.captions[2]).toContain('上方：forward，下方：reverse');
+    const opened = application.waitForEvent('window');
+    await application.evaluate(({ BrowserWindow }, file) => { const preview = new BrowserWindow({ width: 640, height: 700, show: true }); void preview.loadFile(file); }, htmlFile);
+    const exported = await opened; await expect(exported.locator('.md-arrow')).toHaveCount(3);
+    await expect(exported.locator('.md-arrow').first()).toBeVisible();
+    await expect(exported.locator('.md-arrow .katex-html').first()).toBeVisible();
+    await expect(exported.locator('.katex:not(.md-arrow .katex) .katex-html')).toBeHidden();
+    await exported.evaluate(() => document.fonts.ready);
+    expect(await exported.evaluate(() => document.fonts.check('16px KaTeX_Main'))).toBe(true);
+    expect(await exported.locator('.md-arrow').last().locator('.katex-stretchy').first().evaluate(shaft => shaft.getBoundingClientRect().width)).toBeGreaterThan(30);
+    await expect.poll(() => exported.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await exported.screenshot({ path: info.outputPath('arrows-html.png') }); await exported.evaluate(() => window.close());
+    await application.close(); ({ application, page } = await launch(first.profile)); expect(await content(page)).toBe(raw);
+    await current(page).locator('.markdown-editor > .cm-scroller > .cm-content').focus(); await page.keyboard.press('Control+End'); await expect(current(page).locator('.md-arrow')).toHaveCount(3);
+  } finally { await application.close(); }
+});
+
+test('箭头 PDF 与字帖保留方向和上下标注，导出期间不联网且原文不变', async ({}, info) => {
+  const { application, page } = await launch(); const remote: string[] = [];
+  application.on('window', preview => preview.on('request', request => { if (/^https?:/.test(request.url())) remote.push(request.url()); }));
+  const raw = '# 条件与结论\n\n原料 -->{UPPER}{LOWER} 产物\n\n状态 <==>{必要条件}{充分条件} 结论\n\n平衡 /==/{forward}{reverse} 平衡\n\n长标注 -->{' + '分步骤说明知识点之间的关联'.repeat(3) + '}{结束条件} 完成';
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1100, height: 900 }); window.show(); window.focus(); });
+    await setContent(page, raw);
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    for (const command of ['export-pdf', 'export-copybook']) {
+      await execute(page, command); await expect(page.locator('#print-save')).toBeEnabled({ timeout: 30000 });
+      await expect(page.locator('#print-preview canvas[data-ready="true"]').first()).toBeVisible();
+      const image = await page.locator('#print-preview canvas[data-ready="true"]').first().evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL());
+      await fs.writeFile(info.outputPath(`arrows-${command}.png`), Buffer.from(image.split(',')[1], 'base64'));
+      const token = await page.locator('#print-preview').getAttribute('data-preview-id');
+      const bytes = new Uint8Array(await application.evaluate((_electron, token) => { const api = (globalThis as any).__moyeTest; return [...api.pdfPreviews.get([...api.windows.keys()][0], token).bytes]; }, token));
+      const loading = getDocument({ data: bytes, useSystemFonts: true });
+      try {
+        const pdf = await loading.promise, items: { str: string; transform: number[] }[] = [];
+        for (let number = 1; number <= pdf.numPages; number++) for (const item of (await (await pdf.getPage(number)).getTextContent()).items) if ('str' in item) items.push(item);
+        const text = items.map(item => item.str).join('');
+        for (const label of ['UPPER', 'LOWER', '必要条件', '充分条件', 'forward', 'reverse', '结束条件']) expect(text).toContain(label);
+        expect(text).not.toContain('xrightarrow'); expect(text).not.toContain('-->');
+        expect(items.find(item => item.str === 'UPPER')!.transform[5]).toBeGreaterThan(items.find(item => item.str === 'LOWER')!.transform[5]);
+      } finally { await loading.destroy(); }
+      await page.locator('#print-close').click();
+      expect(await content(page)).toBe(raw);
+    }
+    expect(remote).toEqual([]);
+  } finally { await application.close(); }
+});

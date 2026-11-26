@@ -17,6 +17,7 @@ import { CODE_THEME_OPTIONS, followingCodeTheme } from '../shared/code-theme';
 import { EditorView } from '@codemirror/view';
 import { undo, redo, isolateHistory } from '@codemirror/commands';
 import { MarkdownEditor, exportHTML, editorAction } from './editor';
+import { arrowExportCSS } from './arrow-export';
 import { Settings } from './settings';
 import { COMMANDS, commandKeys, shortcutFromEvent } from '../shared/commands';
 import { selectLine } from '@codemirror/commands';
@@ -948,6 +949,7 @@ async function execute(action: string, value?: string) {
       pre{padding:16px;background:var(--surface);white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:Consolas,'霞鹜文楷','LXGW WenKai',monospace}
       td,th{border:1px solid var(--border);padding:8px 12px;vertical-align:top}th{background:var(--surface);text-align:start}
       blockquote{border-left:4px solid var(--border);margin-left:0;padding-left:16px;color:var(--muted)}img,svg{max-width:100%;height:auto}.katex-html{display:none}math{font-size:1.1em}p{margin:1em 0}
+      ${arrowExportCSS}
       ${extraStyle}
       body{box-sizing:border-box;width:100%;max-width:${width}px;padding-inline:clamp(16px,5vw,42px);overflow-wrap:anywhere}
       table{width:100%;margin:12px 0;border-collapse:collapse}td,th{overflow-wrap:anywhere}li>input[type=checkbox]{accent-color:var(--ui-accent);margin-inline:0 .45em}

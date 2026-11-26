@@ -8,6 +8,7 @@ import bold from '../assets/fonts/SourceCodePro-Bold.woff2?inline';
 import italic from '../assets/fonts/SourceCodePro-It.woff2?inline';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
+import { arrowExportCSS } from './arrow-export';
 
 export async function printHTML(source: string, title: string, host: Host, options: PrintOptions, signal?: AbortSignal, provisional = false, selection?: PrintSelection): Promise<string> {
   const article = document.createElement('article'); article.className = options.layout === 'portrait' ? 'single' : 'columns';
@@ -94,7 +95,7 @@ export async function printHTML(source: string, title: string, host: Host, optio
   if (options.copybook) {
     if (!article.textContent?.trim() && !article.querySelector('img,svg,math')) throw new Error('没有可导出的内容，请选择正文或其他内容');
     for (const block of article.querySelectorAll('p,h1,h2,h3,h4,h5,h6')) {
-      if (!block.closest('table,pre') && !block.querySelector('img,svg,.katex-display')) block.classList.add('copybook-text');
+      if (!block.closest('table,pre') && !block.querySelector('img,svg:not(.md-arrow svg),.katex-display')) block.classList.add('copybook-text');
     }
     if (options.copybook.latinFont) {
       // 仅分配正文中的拉丁文字、数字和英文标点；代码与公式保留参考样式。
@@ -131,6 +132,7 @@ pre.print-code{margin:.6em 0 .9em;padding:4pt 0;border-top:.5pt solid #ccc;borde
 .print-code-lead{display:block;break-inside:avoid;page-break-inside:avoid}.print-code.short{break-inside:avoid;page-break-inside:avoid}.print-code-line.tall-line,.print-code-lead.tall-line{break-inside:auto;page-break-inside:auto}
 /* Chromium can round collapsed right borders past the table width. Keep that edge inside the printable page or column. */
 table{width:calc(100% - 1px);table-layout:fixed;border-collapse:collapse;margin:.6em 0;font-size:95%;break-inside:auto}th,td{border:.5pt solid #999;padding:4pt 5pt;vertical-align:top;overflow-wrap:anywhere}th{font-weight:700;background:#f4f4f4}thead{display:table-header-group}tr{break-inside:avoid;page-break-inside:avoid}
+${arrowExportCSS}
 img,svg{max-width:100%;height:auto;max-height:${maxHeight - 8}mm;object-fit:contain}img,.print-diagram{break-inside:avoid}.print-missing-image{display:inline-block;max-width:100%;padding:.14em .45em;border:.5pt solid #999;border-radius:2pt;color:#444;break-inside:avoid}math{max-width:100%;overflow-wrap:anywhere}.katex-html{display:none}.katex-mathml{position:static;clip:auto;width:auto;height:auto}aside{font-size:90%}
 ${options.copybook ? `
 .copybook-text{font:400 ${options.copybook.fontPt}pt/1.7 'Moye WenKai','Microsoft YaHei',sans-serif;color:${COPYBOOK_INKS[options.copybook.ink]};font-synthesis:none;margin:0 0 .55em;white-space:pre-wrap;overflow-wrap:anywhere}

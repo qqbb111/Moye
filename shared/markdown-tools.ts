@@ -36,7 +36,7 @@ export function tidyChineseText(text: string): string {
 export function tidyChineseMarkdown(source: string, range = { from: 0, to: source.length }): TextEdit[] {
   const edits: TextEdit[] = []; const prefixes = new Set<number>();
   const visit = (node: MarkdownNode, protectedParent = false) => {
-    const protectedNode = protectedParent || ['code', 'inlineCode', 'math', 'inlineMath', 'html', 'yaml', 'image', 'imageReference', 'definition'].includes(node.type) || (node.type === 'link' && plainText(node) === node.url);
+    const protectedNode = protectedParent || ['code', 'inlineCode', 'math', 'inlineMath', 'inlineArrow', 'html', 'yaml', 'image', 'imageReference', 'definition'].includes(node.type) || (node.type === 'link' && plainText(node) === node.url);
     if (protectedNode) return;
     if (node.type === 'text') {
       const from = Math.max(startOf(node), range.from), to = Math.min(endOf(node), range.to); if (to <= from) return;
@@ -61,7 +61,7 @@ const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 function formattingWord(source: string, position: number) {
   let result: { from: number; to: number } | undefined;
   const visit = (node: MarkdownNode, parent?: MarkdownNode) => {
-    if (['code', 'inlineCode', 'math', 'inlineMath', 'html', 'yaml', 'image', 'definition'].includes(node.type)) return;
+    if (['code', 'inlineCode', 'math', 'inlineMath', 'inlineArrow', 'html', 'yaml', 'image', 'definition'].includes(node.type)) return;
     if (node.type === 'text') {
       const start = startOf(node), end = endOf(node);
       const at = parent?.type === 'strong' && endOf(parent) === position ? end : position;
@@ -138,7 +138,7 @@ export function clearMarkup(source: string, from: number, to: number): { changes
   };
   const custom = /(==)([^=\n]+)\1|(\^)([^\^\n]+)\3|(?<!~)(~)([^~\n]+)\5(?!~)/g;
   const visit = (node: MarkdownNode) => {
-    if (['code', 'math', 'inlineMath', 'yaml', 'image', 'imageReference', 'definition'].includes(node.type)) return;
+    if (['code', 'math', 'inlineMath', 'inlineArrow', 'yaml', 'image', 'imageReference', 'definition'].includes(node.type)) return;
     const start = startOf(node), end = endOf(node), raw = source.slice(start, end);
     if (node.type === 'inlineCode') {
       const width = /^`+/.exec(raw)?.[0].length ?? 1; frame(start, start + width, end - width, end); return;
