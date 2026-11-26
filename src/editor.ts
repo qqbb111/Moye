@@ -195,6 +195,62 @@ function enterAfter(view: EditorView, to: number) {
   const insert = '\n'.repeat(Math.max(0, (suffix.length > existing ? 4 : 2) - existing));
   view.dispatch({ changes: insert ? { from: to, insert } : undefined, selection: { anchor: to + 2 }, annotations: isolateHistory.of('full'), scrollIntoView: true }); view.focus();
 }
+function focusCodeEdge(root: HTMLElement, forward: boolean, x?: number) {
+  const code = widgetEditors.get(root);
+  if (!code) return;
+  let position = forward ? 0 : code.state.doc.length;
+  const edge = code.coordsAtPos(position);
+  if (x !== undefined && edge) position = code.posAtCoords({ x, y: (edge.top + edge.bottom) / 2 }) ?? position;
+  code.dispatch({ selection: { anchor: position }, scrollIntoView: true }); code.focus();
+}
+function focusCodeLanguage(root: HTMLElement) {
+  const input = root.querySelector<HTMLInputElement>('.code-toolbar input')!;
+  input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+}
+function leaveCode(root: HTMLElement, outer: EditorView, forward: boolean) {
+  const context = (root as any).context as Context, doc = outer.state.doc;
+  const boundary = forward ? context.to : context.from;
+  const line = doc.lineAt(boundary).number + (forward ? 1 : -1);
+  if (line < 1) {
+    outer.dispatch({ changes: { from: 0, insert: '\n\n' }, selection: { anchor: 0 }, annotations: isolateHistory.of('full'), scrollIntoView: true }); outer.focus();
+  } else if (line > doc.lines) enterAfter(outer, boundary);
+  else {
+    const row = doc.line(line), position = forward ? row.from : row.to;
+    const neighbor = widgetAt(outer, position);
+    if (neighbor && neighbor !== root && widgetEditors.has(neighbor)) {
+      if (forward) focusCodeLanguage(neighbor); else focusCodeEdge(neighbor, false);
+      return;
+    }
+    outer.dispatch({ selection: { anchor: position }, scrollIntoView: true }); outer.focus();
+  }
+}
+function editableCode(node: MarkdownNode, source: string) {
+  return node.type === 'code' && source.includes('\n') && /^\s*(`{3,}|~{3,})/.test(source) && /\n\s*(`{3,}|~{3,})\s*$/.test(source);
+}
+function enterCodeFromProse(view: EditorView, ast: MarkdownNode, forward: boolean) {
+  const selection = view.state.selection.main;
+  if (!view.hasFocus || view.state.field(sourceField) || view.compositionStarted || view.state.field(compositionField) || !selection.empty || view.state.selection.ranges.length !== 1) return false;
+  const next = view.moveVertically(selection, forward);
+  const node = ast.children?.find(node => (forward
+    ? selection.head < startOf(node) && next.head >= startOf(node)
+    : selection.head > endOf(node) && next.head <= endOf(node)) && editableCode(node, view.state.sliceDoc(startOf(node), endOf(node))));
+  if (!node) return false;
+  const position = forward ? startOf(node) : endOf(node), x = view.coordsAtPos(selection.head)?.left;
+  const focus = () => {
+    const root = widgetAt(view, position);
+    if (!root || !widgetEditors.has(root)) return false;
+    if (forward) focusCodeLanguage(root); else focusCodeEdge(root, false, x);
+    return true;
+  };
+  if (!focus()) {
+    // A tall, virtualized block may need to enter the viewport before its
+    // embedded editor exists. Selection-only dispatch leaves Markdown intact.
+    view.dispatch({ selection: { anchor: position }, scrollIntoView: true });
+    const doc = view.state.doc;
+    requestAnimationFrame(() => { if (view.dom.isConnected && view.hasFocus && view.state.doc === doc && view.state.selection.main.head === position) focus(); });
+  }
+  return true;
+}
 export function renderNode(node: MarkdownNode, host: Host): Node {
   if (node.type === 'text') { const text = node.value ?? ''; if (!/==[^=\n]+==/.test(text)) return document.createTextNode(text); const fragment = document.createDocumentFragment(); let previous = 0; for (const match of text.matchAll(/==([^=\n]+)==/g)) { fragment.append(document.createTextNode(text.slice(previous, match.index))); const mark = document.createElement('mark'); mark.className = 'md-highlight'; mark.textContent = match[1]; fragment.append(mark); previous = match.index! + match[0].length; } fragment.append(document.createTextNode(text.slice(previous))); return fragment; }
   if (node.type === 'html') { const span = document.createElement('span'); span.innerHTML = DOMPurify.sanitize(node.value ?? ''); return span; }
@@ -306,15 +362,15 @@ class BlockWidget extends WidgetType {
     };
     const languageConfig = new Compartment(); const gutterConfig = new Compartment(); let numbered = !!ctx.host.workbuddy?.();
     let github: ReturnType<typeof attachGithubHighlighting>;
-    const extensions: Extension[] = [history(), drawSelection(), githubTokens, syntaxHighlighting(vscodeHighlightStyle), languageConfig.of([]), gutterConfig.of(numbered ? lineNumbers() : []), wrapConfig.of(wrapExtensions(wrapping)), bracketMatching(), keymap.of([{ key: 'Mod-Shift-z', run: redo }, {
-      key: 'ArrowDown',
-      run(view) {
-        const selection = view.state.selection.main;
-        if (view.compositionStarted || !selection.empty || selection.head !== view.state.doc.length) return false;
-        enterAfter(outer, ((root as any).context as Context).to);
-        return true;
-      },
-    }, indentWithTab, ...defaultKeymap, ...historyKeymap]), EditorView.contentAttributes.of({ 'aria-label': '代码块编辑区', spellcheck: 'false' }), EditorView.updateListener.of(update => { if (update.docChanged) { updateCount(update.state); github?.refresh(); commit(update.state.doc.toString()); } })];
+    const moveOut = (view: EditorView, forward: boolean) => {
+      const selection = view.state.selection.main;
+      if (view.compositionStarted || !selection.empty || view.state.selection.ranges.length !== 1) return false;
+      const caret = view.coordsAtPos(selection.head), edge = view.coordsAtPos(forward ? view.state.doc.length : 0);
+      if (!caret || !edge || Math.abs(caret.top - edge.top) > 1) return false;
+      if (forward) leaveCode(root, outer, true); else focusCodeLanguage(root);
+      return true;
+    };
+    const extensions: Extension[] = [history(), drawSelection(), githubTokens, syntaxHighlighting(vscodeHighlightStyle), languageConfig.of([]), gutterConfig.of(numbered ? lineNumbers() : []), wrapConfig.of(wrapExtensions(wrapping)), bracketMatching(), keymap.of([{ key: 'Mod-Shift-z', run: redo }, { key: 'ArrowUp', run: view => moveOut(view, false) }, { key: 'ArrowDown', run: view => moveOut(view, true) }, indentWithTab, ...defaultKeymap, ...historyKeymap]), EditorView.contentAttributes.of({ 'aria-label': '代码块编辑区', spellcheck: 'false' }), EditorView.updateListener.of(update => { if (update.docChanged) { updateCount(update.state); github?.refresh(); commit(update.state.doc.toString()); } })];
     const code = new EditorView({ state: EditorState.create({ doc: ctx.node.value ?? '', extensions }), parent: content }); widgetEditors.set(root, code);
     github = attachGithubHighlighting(code, () => language.value);
     const setAppearance = (workbuddy: boolean, githubDark: boolean) => {
@@ -344,6 +400,20 @@ class BlockWidget extends WidgetType {
     };
     (root as any).syncLanguage = syncLanguage; syncLanguage(language.value);
     language.onchange = () => commit(code.state.doc.toString());
+    let composingLanguage = false;
+    language.addEventListener('compositionstart', () => { composingLanguage = true; });
+    language.addEventListener('compositionend', () => { composingLanguage = false; });
+    language.onkeydown = event => {
+      if (event.isComposing || event.keyCode === 229 || composingLanguage || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      // Commit before moving focus: changing e.g. cpp to mermaid replaces the
+      // widget on blur, so focus the current widget rather than a detached one.
+      const from = ((root as any).context as Context).from;
+      commit(code.state.doc.toString());
+      const current = widgetAt(outer, from);
+      if (!current) return;
+      if (event.key === 'ArrowDown') focusCodeEdge(current, true); else leaveCode(current, outer, false);
+    };
     (root as any).syncCode = (value: string) => { if (code.state.doc.toString() === value) return; applying = true; code.dispatch({ changes: { from: 0, to: code.state.doc.length, insert: value } }); applying = false; };
   }
   table(root: HTMLElement, outer: EditorView) {
@@ -497,7 +567,7 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
   const visit = (node: MarkdownNode, parent?: MarkdownNode) => {
     const from = startOf(node), to = endOf(node); const raw = source.slice(from, to);
     const topLevel = !parent || parent.type === 'root';
-    if (node.type === 'code' && topLevel && raw.includes('\n') && /^\s*(`{3,}|~{3,})/.test(raw) && /\n\s*(`{3,}|~{3,})\s*$/.test(raw)) { block(node, 'code', true); return; }
+    if (topLevel && editableCode(node, raw)) { block(node, 'code', true); return; }
     if (node.type === 'code' && !topLevel) for (let n = state.doc.lineAt(from).number; n <= state.doc.lineAt(to).number; n++) line(state.doc.line(n).from, 'md-nested-code');
     if (node.type === 'table' && topLevel) { block(node, 'table', true); return; }
     if (node.type === 'math' && topLevel) { block(node, 'math', true); return; }
@@ -910,6 +980,8 @@ export class MarkdownEditor {
       return [transaction, { selection: EditorSelection.create(ranges, selection.mainIndex), sequential: true }];
     });
     const bindings: import('@codemirror/view').KeyBinding[] = [];
+    bindings.push({ key: 'ArrowUp', run: view => enterCodeFromProse(view, view.state.field(preview).ast, false) });
+    bindings.push({ key: 'ArrowDown', run: view => enterCodeFromProse(view, view.state.field(preview).ast, true) });
     bindings.push({ key: 'Tab', run: view => indentProse(view, view.state.field(preview).ast, false), shift: view => indentProse(view, view.state.field(preview).ast, true) });
     bindings.push({ key: 'Home', run: view => moveToOrderedBoundary(view, 'Home') });
     bindings.push({ key: 'ArrowLeft', run: view => moveToOrderedBoundary(view, 'ArrowLeft') });

@@ -2913,3 +2913,136 @@ test('旧版内嵌图片可整理为附件，编码不计字数且恢复后仍�
     await setContent(app.page, `图片说明\n\n![旧图](data:image/png;base64,${encoded})\n`); await app.application.close(); app = await launch(app.profile); expect(await content(app.page)).not.toContain('base64'); await expect(app.page.locator('#word-count')).toHaveText('4 字'); await expect.poll(() => current(app.page).locator('.md-image img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
   } finally { await app.application.close(); }
 });
+
+test('代码块上下方向键贯通正文、语言栏和代码，不跳过嵌入编辑区', async () => {
+  const { application, page } = await launch();
+  const raw = '上方正文\n\n```cpp\nfirst line\nlast line\n```\n\n下方正文';
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.show(); window.focus(); });
+    await setContent(page, raw);
+    const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
+    const code = current(page).getByRole('textbox', { name: '代码块编辑区' });
+    const language = current(page).getByRole('textbox', { name: '代码语言', exact: true });
+    const below = raw.indexOf('\n\n下方正文') + 1;
+    await page.evaluate(position => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: position } }); view.focus(); }, below);
+    await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused();
+    await expect.poll(() => code.evaluate(element => getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)).toBe('last line');
+    await page.keyboard.press('Control+Home'); await page.keyboard.press('ArrowUp'); await expect(language).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(prose).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(language).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(code).toBeFocused();
+    await page.keyboard.insertText('首'); expect(await content(page)).toBe(raw.replace('first line', '首first line'));
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+End'); await page.keyboard.press('ArrowDown'); await expect(prose).toBeFocused();
+    expect(await content(page)).toBe(raw);
+    await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused();
+    await page.keyboard.insertText('新增'); expect(await content(page)).toContain('新增last line');
+    await page.keyboard.press('Control+z'); expect(await content(page)).toBe(raw);
+    await language.fill('py'); await language.press('ArrowDown'); await expect(code).toBeFocused();
+    expect(await content(page)).toBe(raw.replace('```cpp', '```py'));
+    await page.keyboard.press('Control+Home'); await page.keyboard.press('ArrowUp'); await expect(language).toHaveValue('py');
+    await language.fill('txt'); await language.press('ArrowUp'); await expect(prose).toBeFocused();
+    expect(await content(page)).toBe(raw.replace('```cpp', '```txt'));
+  } finally { await application.close(); }
+});
+
+test('跟随主题代码配色贯穿五种主题、菜单设置与重启，独立配色仍可使用', async ({}, info) => {
+  const first = await launch(); let { application, page } = first;
+  const raw = '# 代码与笔记\n\n用清晰的注释记录实现思路。\n\n```cpp\n// 返回两个数之和\nint add(int left, int right) {\n    const char* name = "sum";\n    return left + right + 42;\n}\n```\n\n正文与代码保持一致的阅读氛围。';
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1100, height: 850 }); window.show(); window.focus(); });
+    await setContent(page, raw);
+    await page.getByRole('button', { name: '主题', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: '跟随主题', exact: true }).click();
+    const block = current(page).locator('.md-code');
+    await expect(block).toHaveAttribute('data-github-dark', 'false');
+    for (const theme of ['light', 'dark', 'copilot', 'workbuddy', 'transparent'] as const) {
+      await execute(page, 'preferences'); await expect(page.locator('#code-theme-select')).toHaveValue('theme');
+      await page.locator('#theme-select').selectOption(theme); await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await page.locator('#settings-close').click();
+      await expect.poll(() => block.evaluate(element => {
+        const probe = document.createElement('div'); probe.style.background = 'var(--surface)'; probe.style.color = 'var(--fg)'; document.body.append(probe);
+        const expected = getComputedStyle(probe), actual = getComputedStyle(element);
+        const same = expected.backgroundColor === actual.backgroundColor && expected.color === actual.color; probe.remove(); return same;
+      })).toBe(true);
+      await expect(block.locator('.cm-editor')).toHaveAttribute('data-shiki', 'disabled');
+      await block.hover(); await page.screenshot({ path: info.outputPath(`follow-${theme}.png`) });
+      expect(await content(page)).toBe(raw);
+    }
+    await execute(page, 'workbuddy'); await expect(page.locator('html')).toHaveAttribute('data-code-theme', 'theme');
+    await native.evaluate(window => { window.setBounds({ width: 900, height: 700 }); window.webContents.setZoomFactor(1.5); });
+    await block.getByRole('textbox', { name: '代码块编辑区' }).click(); await page.keyboard.press('Control+Home');
+    await page.mouse.move(5, 5); await page.keyboard.press('ArrowUp');
+    await expect(block.getByRole('textbox', { name: '代码语言', exact: true })).toBeFocused();
+    await expect(block.locator('.code-toolbar')).toHaveCSS('opacity', '1');
+    await expect.poll(() => block.locator('.code-toolbar').evaluate(element => {
+      const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+    })).toBe(true);
+    const png = await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64'));
+    await fs.writeFile(info.outputPath('follow-keyboard-zoom.png'), Buffer.from(png, 'base64'));
+    await page.keyboard.press('ArrowDown'); await expect(block.getByRole('textbox', { name: '代码块编辑区' })).toBeFocused();
+    expect(await content(page)).toBe(raw);
+    await native.evaluate(window => { window.webContents.setZoomFactor(1); window.setBounds({ width: 1100, height: 850 }); });
+    await execute(page, 'preferences'); await page.locator('#code-theme-select').selectOption('modern-dark'); await page.locator('#settings-close').click();
+    await expect(block).toHaveCSS('background-color', 'rgb(31, 31, 31)');
+    await execute(page, 'preferences'); await page.locator('#code-theme-select').selectOption('theme'); await page.locator('#settings-close').click();
+    await application.close();
+    ({ application, page } = await launch(first.profile));
+    await expect(page.locator('html')).toHaveAttribute('data-code-theme', 'theme');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'workbuddy');
+    expect(await content(page)).toBe(raw);
+  } finally { await application.close(); }
+});
+
+test('代码导航覆盖空块、相邻代码块、语言组字和源码模式', async () => {
+  const { application, page } = await launch(); const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  try {
+    const raw = '```cpp\nfirst\n```\n```py\nlast\n```';
+    await setContent(page, raw);
+    const codes = current(page).getByRole('textbox', { name: '代码块编辑区' });
+    const languages = current(page).getByRole('textbox', { name: '代码语言', exact: true });
+    const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
+    await codes.first().click(); await page.keyboard.press('Control+End'); await page.keyboard.press('ArrowDown'); await expect(languages.last()).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(codes.last()).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(languages.last()).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(codes.first()).toBeFocused(); expect(await content(page)).toBe(raw);
+    await page.keyboard.press('Control+Home'); await page.keyboard.press('ArrowUp'); await expect(languages.first()).toBeFocused();
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      const allowed = await languages.first().evaluate((element, key) => element.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, isComposing: true, bubbles: true, cancelable: true })), key);
+      expect(allowed).toBe(true); await expect(languages.first()).toBeFocused(); expect(await content(page)).toBe(raw);
+    }
+    await prose.focus();
+    await setContent(page, '```txt\n\n```'); await codes.first().click(); await page.keyboard.press('Control+Home');
+    await page.keyboard.press('ArrowUp'); await expect(languages.first()).toBeFocused(); await page.keyboard.press('ArrowUp'); await expect(prose).toBeFocused();
+    expect(await content(page)).toBe('\n\n```txt\n\n```');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await expect(languages.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await expect(codes.first()).toBeFocused(); await page.keyboard.press('ArrowDown'); await expect(prose).toBeFocused();
+    expect(await content(page)).toBe('\n\n```txt\n\n```\n\n');
+    await execute(page, 'toggle-source'); await page.keyboard.press('Control+Home'); await page.keyboard.press('ArrowDown');
+    await expect(prose).toBeFocused(); await expect(codes).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally { await application.close(); }
+});
+
+test('折行和长代码方向键只在可见首末行跨区，Shift 选区留在代码中', async () => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 750, height: 700 }); window.show(); window.focus(); });
+    const code = current(page).getByRole('textbox', { name: '代码块编辑区' });
+    const language = current(page).getByRole('textbox', { name: '代码语言', exact: true });
+    const raw = '前文\n\n```txt\n' + 'long text '.repeat(50) + '\nlast\n```\n\n后文';
+    await setContent(page, raw); await code.click(); await page.keyboard.press('Control+Home');
+    await page.keyboard.press('ArrowDown'); await expect(code).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused();
+    await page.keyboard.press('ArrowUp'); await expect(language).toBeFocused();
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Shift+ArrowUp'); await expect(code).toBeFocused();
+    await page.keyboard.press('Control+End'); await page.keyboard.press('Shift+ArrowDown'); await expect(code).toBeFocused();
+    expect(await content(page)).toBe(raw);
+    const long = '前文\n\n```txt\n' + Array.from({ length: 250 }, (_, index) => `line ${index + 1}`).join('\n') + '\n```\n\n后文';
+    await setContent(page, long);
+    await page.evaluate(position => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: position }, scrollIntoView: true }); view.focus(); }, long.indexOf('\n\n后文') + 1);
+    await page.keyboard.press('ArrowUp'); await expect(code).toBeFocused(); await page.keyboard.insertText('到达');
+    const changed = await content(page); expect(changed).toMatch(/\n(?:到达line 250|line 250到达)\n```/);
+    await page.keyboard.press('Control+z'); expect(await content(page)).toBe(long);
+  } finally { await application.close(); }
+});

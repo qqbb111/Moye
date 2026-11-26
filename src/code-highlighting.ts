@@ -1,7 +1,7 @@
 import { HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 
-// Lezer syntax categories use colors from Dark Modern or the local VS Code theme.
+// Lezer syntax categories share the selected application or editor palette.
 export const vscodeHighlightStyle = HighlightStyle.define([
   { tag: tags.keyword, color: 'var(--syntax-keyword)' },
   { tag: tags.controlKeyword, color: 'var(--syntax-control)' },

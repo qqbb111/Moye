@@ -341,6 +341,7 @@ function currentOutline() {
 function render() {
   if (!workspace) return; const doc = activeDocument(); const editor = activeEditor(); const preferences = workspace.preferences;
   document.documentElement.dataset.theme = preferences.theme; document.documentElement.style.setProperty('--font-size', `${preferences.fontSize}px`);
+  document.documentElement.dataset.codeTheme = preferences.codeTheme ?? 'github-dark';
   document.documentElement.style.setProperty('--reading-width', `${preferences.readingWidth ?? 900}px`);
   if (!resizingSidebar) document.documentElement.style.setProperty('--sidebar-width', `${preferences.sidebarWidth ?? 256}px`);
   $('#sidebar-resize').hidden = !preferences.sidebar; $('#sidebar-resize').setAttribute('aria-valuenow', String(preferences.sidebarWidth ?? 256));
@@ -899,7 +900,7 @@ async function execute(action: string, value?: string) {
   if (['outline', 'files', 'drafts'].includes(action)) { library = action; return run(() => bridge.updatePreferences({ sidebar: true })); }
   if (action === 'sidebar') return run(() => bridge.updatePreferences({ sidebar: !workspace.preferences.sidebar }));
   if (action === 'tabs') return run(() => bridge.updatePreferences({ tabs: workspace.preferences.tabs === false }));
-  if (action === 'workbuddy') return run(() => bridge.updatePreferences({ theme: 'workbuddy', codeTheme: 'github-dark', readingWidth: 900 }));
+  if (action === 'workbuddy') return run(() => bridge.updatePreferences({ theme: 'workbuddy', codeTheme: workspace.preferences.codeTheme === 'theme' ? 'theme' : 'github-dark', readingWidth: 900 }));
   if (isTheme(action)) return run(() => bridge.updatePreferences({ theme: action }));
   if (action === 'code-github') return run(() => bridge.updatePreferences({ codeTheme: 'github-dark' }));
   if (action === 'code-modern' || action === 'code-vscode') return run(() => bridge.updatePreferences({ codeTheme: action === 'code-vscode' ? 'vscode' : 'modern-dark' }));

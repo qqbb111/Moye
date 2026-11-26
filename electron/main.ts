@@ -8,7 +8,7 @@ import { DocumentStore, FileConflictError, atomicWrite } from './store';
 import { readDocumentImage } from './images';
 import type { ActionResult, AppCommand, SaveMode, UpdateAction, WorkspaceUpdate } from '../shared/types';
 import type { DocumentReference } from '../shared/types';
-import { BUILTIN_CODE_THEMES } from '../shared/code-theme';
+import { BUILTIN_CODE_THEMES, followingCodeTheme } from '../shared/code-theme';
 import { VscodeThemeSync } from './vscode-theme';
 import { APP_ID, APP_NAME, windowOpacity } from '../shared/branding';
 import { repairWindowsIntegration, repairWindowsShortcuts } from './windows-integration';
@@ -59,7 +59,7 @@ const updates = new PortableUpdates({ version: app.getVersion(), executable: pro
 const codeTheme = new VscodeThemeSync(() => publish());
 function workspaceChrome(id: string) {
   const theme = store.preferences.codeTheme ?? 'modern-dark';
-  return { maximized: windows.get(id)?.isMaximized() ?? false, codeTheme: theme === 'vscode' ? codeTheme.current : BUILTIN_CODE_THEMES[theme] };
+  return { maximized: windows.get(id)?.isMaximized() ?? false, codeTheme: theme === 'theme' ? followingCodeTheme(store.preferences.theme === 'light') : theme === 'vscode' ? codeTheme.current : BUILTIN_CODE_THEMES[theme] };
 }
 function rememberRevisions(id: string, view: Pick<WorkspaceUpdate, 'documents' | 'drafts'>) {
   deliveredRevisions.set(id, new Map([...view.documents, ...view.drafts].map(doc => [doc.id, doc.revision])));

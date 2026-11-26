@@ -40,13 +40,27 @@ export const BUILTIN_CODE_THEMES = {
   'light-2026': LIGHT_2026,
   'modern-dark': MODERN_DARK,
 } as const;
-export type CodeThemePreference = keyof typeof BUILTIN_CODE_THEMES | 'vscode';
+export type CodeThemePreference = keyof typeof BUILTIN_CODE_THEMES | 'vscode' | 'theme';
 export const CODE_THEME_OPTIONS: ReadonlyArray<readonly [CodeThemePreference, string]> = [
+  ['theme', '跟随主题'],
   ...(Object.keys(BUILTIN_CODE_THEMES) as Array<keyof typeof BUILTIN_CODE_THEMES>)
     .map(value => [value, BUILTIN_CODE_THEMES[value].name] as const),
   ['vscode', '跟随本机 VS Code'],
 ];
 
 export function isCodeThemePreference(value: unknown): value is CodeThemePreference {
-  return typeof value === 'string' && (value === 'vscode' || Object.hasOwn(BUILTIN_CODE_THEMES, value));
+  return typeof value === 'string' && (value === 'theme' || value === 'vscode' || Object.hasOwn(BUILTIN_CODE_THEMES, value));
+}
+
+// Share the application's surfaces and text colors; syntax accents stay quiet
+// in both schemes instead of bringing a separate editor's canvas into a note.
+export function followingCodeTheme(light: boolean): CodeThemeSnapshot {
+  return { name: '跟随主题', source: 'builtin', kind: light ? 'light' : 'dark', palette: {
+    background: 'var(--surface)', foreground: 'var(--fg)', border: 'var(--border)',
+    keyword: 'var(--link)', control: 'var(--link)',
+    type: light ? '#537783' : '#a2bdc7', function: light ? '#896444' : '#cbb594',
+    variable: 'var(--fg)', constant: light ? '#8e6051' : '#d0ad9f', number: light ? '#8e6051' : '#d0ad9f',
+    string: light ? '#59784f' : '#a8c49c', comment: 'color-mix(in srgb,var(--muted) 70%,var(--fg))',
+    operator: 'var(--fg)', punctuation: 'var(--fg)',
+  } };
 }
