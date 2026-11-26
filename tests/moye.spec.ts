@@ -3163,7 +3163,14 @@ test('箭头简写在正文、列表和表格中即时排版，深浅主题及�
     await setContent(page, raw); const prose = current(page).locator('.markdown-editor > .cm-scroller > .cm-content');
     await prose.focus(); await page.keyboard.press('Control+End');
     await expect(current(page).locator('.md-arrow')).toHaveCount(12); await expect(current(page).locator('.katex-error')).toHaveCount(0);
+    // Check the shaft's actual filled geometry, not just the presence of an SVG.
+    expect(await current(page).locator('.md-arrow[data-arrow="<--"] svg path').evaluate(path => {
+      const shape = path as SVGGeometryElement, box = shape.closest('svg')!.getBoundingClientRect();
+      const middle = new DOMPoint(box.left + box.width / 2, box.top + box.height / 2).matrixTransform(shape.getScreenCTM()!.inverse());
+      return shape.isPointInFill(middle);
+    })).toBe(true);
     await expect(current(page).locator('.md-arrow[data-arrow="/==/"]').nth(1)).toHaveAttribute('aria-label', '上下反向箭头，上方：正向反应，下方：逆向反应');
+    await current(page).locator('.md-arrow[data-arrow="<--"]').screenshot({ path: info.outputPath('left-arrow.png') });
     for (const theme of ['light', 'workbuddy'] as const) {
       await page.evaluate(theme => window.moye.updatePreferences({ theme }), theme);
       await current(page).locator('.md-h1').scrollIntoViewIfNeeded(); await page.evaluate(() => document.fonts.ready);
