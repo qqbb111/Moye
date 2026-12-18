@@ -1,5 +1,5 @@
 import { parseMarkdown, type MarkdownNode } from './markdown';
-import { renderNode, type Host } from './editor';
+import { renderHeading, renderNode, type Host } from './editor';
 import { tokenizeGithub } from './github-highlighting';
 import { printGeometry, COPYBOOK_INKS, type PrintOptions, type PrintSelection } from '../shared/print';
 import { copybookTree } from './copybook';
@@ -9,11 +9,15 @@ import italic from '../assets/fonts/SourceCodePro-It.woff2?inline';
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { arrowExportCSS } from './arrow-export';
+import { decorateSectionHeading } from './terracotta-heading';
+import terracottaDocumentStyle from './themes/terracotta-document.css?inline';
 
 export async function printHTML(source: string, title: string, host: Host, options: PrintOptions, signal?: AbortSignal, provisional = false, selection?: PrintSelection): Promise<string> {
+  const terracotta = !options.copybook && host.theme?.() === 'terracotta';
   const article = document.createElement('article'); article.className = options.layout === 'portrait' ? 'single' : 'columns';
   const render = async (node: MarkdownNode): Promise<Node> => {
     signal?.throwIfAborted();
+    if (node.type === 'heading' && !options.copybook) return renderHeading(node, host);
     if (node.type === 'html') {
       const raw = document.createElement('div'); raw.className = 'print-raw'; raw.innerHTML = DOMPurify.sanitize(node.value ?? '', { ADD_TAGS: ['mjx-container'] });
       for (const math of raw.querySelectorAll('mjx-container')) {
@@ -92,6 +96,7 @@ export async function printHTML(source: string, title: string, host: Host, optio
     }
   }
   for (const table of article.querySelectorAll('table:not(:has(thead))')) { const first = table.querySelector('tr'); if (first?.querySelector('th')) { const head = document.createElement('thead'); head.append(first); table.prepend(head); } }
+  if (terracotta) for (const heading of article.querySelectorAll<HTMLElement>('h2')) decorateSectionHeading(heading);
   if (options.copybook) {
     if (!article.textContent?.trim() && !article.querySelector('img,svg,math')) throw new Error('没有可导出的内容，请选择正文或其他内容');
     for (const block of article.querySelectorAll('p,h1,h2,h3,h4,h5,h6')) {
@@ -143,5 +148,6 @@ h1.copybook-text,h2.copybook-text,h3.copybook-text,h4.copybook-text,h5.copybook-
 .copybook-row::after{content:'';position:absolute;bottom:.16em;left:0;right:0;border-bottom:.4pt solid #d8d8d8;pointer-events:none}
 .copybook-row:has(.katex)::after{display:none}
 li::marker{color:#777}article>:first-child{margin-top:0}
-` : ''}</style></head><body>${article.outerHTML}</body></html>`;
+` : ''}
+${terracotta ? terracottaDocumentStyle + `body.terracotta-print{--paper-code-size:${font}pt}` : ''}</style></head><body${terracotta ? ` class="terracotta-document terracotta-print${options.color === 'mono' ? ' terracotta-mono' : ''}"` : ''}>${article.outerHTML}</body></html>`;
 }

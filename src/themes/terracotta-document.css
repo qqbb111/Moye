@@ -1,0 +1,137 @@
+/* Shared document typography for standalone HTML and the PDF print pipeline. */
+body.terracotta-document {
+  --paper-bg: #fdfdfd;
+  --paper-ink: #383838;
+  --paper-title: #1a1a1a;
+  --paper-muted: #6c6c6c;
+  --paper-faint: #9c9792;
+  --paper-accent: #9c3b27;
+  --paper-line: #d8d1cc;
+  --paper-circle: #ddd0c6;
+  --paper-code: #f5f2ef;
+  --paper-sans: 'Moye Cascadia Mono', 'Moye Noto Sans SC', sans-serif;
+  --paper-serif: 'Moye Cascadia Mono', 'Moye Noto Serif SC', serif;
+  box-sizing: border-box;
+  color-scheme: light;
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+  font: 400 16px/1.65 var(--paper-sans);
+  font-synthesis: none;
+  text-align: start;
+  font-variant-ligatures: none;
+  max-width: 904px;
+  margin: 0 auto;
+  padding: 48px 40px 80px;
+  overflow-wrap: anywhere;
+}
+.terracotta-document *, .terracotta-document *::before, .terracotta-document *::after { box-sizing: border-box; }
+.terracotta-document ::selection { background: #e9d7ce; color: #1a1a1a; }
+.terracotta-document :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--paper-title);
+  border: 0;
+  line-height: 1.4;
+  margin: 1.5em 0 .45em;
+  padding: 0;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+.terracotta-document h1 { font: 400 2.2em/1.4 var(--paper-serif); letter-spacing: .055em; margin: 0 0 .85em; }
+.terracotta-document h2 {
+  display: flex;
+  align-items: baseline;
+  gap: .75em;
+  font: 400 1.5em/1.5 var(--paper-serif);
+  letter-spacing: .015em;
+  margin: 1.75em 0 .65em;
+}
+.terracotta-document h2::after {
+  content: '';
+  flex: 1 0 1em;
+  border-top: 1px solid var(--paper-line);
+  align-self: flex-end;
+  margin-bottom: .7em;
+  pointer-events: none;
+}
+.terracotta-document .md-section-title { position: relative; isolation: isolate; min-width: 0; }
+.terracotta-document .md-section-title::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: -.28em;
+  top: -.28em;
+  width: 1.25em;
+  height: 1.25em;
+  border-radius: 50%;
+  background: var(--paper-circle);
+  pointer-events: none;
+}
+.terracotta-document .md-section-subtitle {
+  font-family: var(--paper-sans); font-size: .58em; line-height: 1.65;
+  font-weight: inherit; font-style: inherit;
+  letter-spacing: .11em;
+  color: var(--paper-muted);
+}
+.terracotta-document h3 { font: 700 1.15em/1.5 var(--paper-sans); }
+.terracotta-document :is(h4,h5,h6) { font: 700 1em/1.5 var(--paper-sans); }
+.terracotta-document strong { font-weight: 700; color: var(--paper-title); }
+.terracotta-document p { margin: 0 0 1em; orphans: 2; widows: 2; }
+.terracotta-document :is(small,aside,sup) { color: var(--paper-muted); }
+.terracotta-document :is(small,aside) { font-size: .875em; }
+.terracotta-document a { color: inherit; text-decoration: underline; text-decoration-color: var(--paper-line); text-decoration-thickness: 1px; text-underline-offset: .18em; }
+.terracotta-document a:hover { color: var(--paper-accent); text-decoration-color: currentColor; }
+.terracotta-document a:focus-visible { color: var(--paper-accent); outline: 1px solid var(--paper-accent); outline-offset: 3px; }
+.terracotta-document :is(ul,ol) { margin: .5em 0 1em; padding-inline-start: 1.65em; }
+.terracotta-document li { padding-inline-start: .15em; }
+.terracotta-document li > p { margin-bottom: .3em; }
+.terracotta-document ul > li::marker { color: var(--paper-faint); }
+.terracotta-document ol > li::marker { color: var(--paper-muted); }
+.terracotta-document blockquote { border-left: 2px solid var(--paper-accent); margin: 1em 0; padding: .1em 0 .1em 1em; color: var(--paper-muted); background: none; }
+.terracotta-document blockquote > :last-child { margin-bottom: 0; }
+.terracotta-document hr { border: 0; border-top: 1px solid var(--paper-line); margin: 1.8em 0; }
+.terracotta-document code { font-family: var(--paper-sans); font-size: .9em; background: var(--paper-code); padding: .12em .3em; border: 0; border-radius: 2px; }
+.terracotta-document pre {
+  font: 400 .9em/1.65 var(--paper-sans);
+  color: var(--paper-ink);
+  background: var(--paper-code);
+  border: 1px solid var(--paper-line);
+  border-radius: 2px;
+  margin: 1em 0 1.2em;
+  padding: 1em 1.15em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  box-shadow: none;
+  tab-size: 4;
+}
+.terracotta-document pre > code { display: block; font: inherit; padding: 0; background: none; border: 0; }
+.terracotta-document table { width: calc(100% - 1px); table-layout: fixed; border-collapse: collapse; margin: 1em 0 1.25em; font-size: .9375em; }
+.terracotta-document :is(td,th) { border: 1px solid var(--paper-line); padding: .55em .75em; vertical-align: top; overflow-wrap: anywhere; }
+.terracotta-document th { font-weight: 700; color: var(--paper-title); background: var(--paper-code); text-align: start; }
+.terracotta-document td { background: var(--paper-bg); }
+.terracotta-document thead { display: table-header-group; }
+.terracotta-document tr { break-inside: avoid; page-break-inside: avoid; }
+.terracotta-document mark { background: #e9d7ce; color: var(--paper-title); }
+.terracotta-document img, .terracotta-document svg { max-width: 100%; height: auto; }
+.terracotta-document > :first-child, .terracotta-document article > :first-child { margin-top: 0; }
+
+/* The PDF renderer supplies the page margins; typography remains independent
+   of its separate code-size setting. Long blocks retain the print row model. */
+body.terracotta-print { font-size: 12pt; width: 100%; max-width: none; margin: 0; padding: .45em .45em 0; }
+.terracotta-print pre.print-code { font-size: var(--paper-code-size, 10pt); line-height: 1.65; white-space: normal; max-height: none; break-inside: auto; }
+.terracotta-print .print-code > code { white-space: normal; }
+.terracotta-print .print-code-line { min-height: 1.65em; }
+.terracotta-print .numbered .print-code-line::before { color: var(--paper-muted); }
+.terracotta-print pre.print-code.short { break-inside: avoid; page-break-inside: avoid; }
+.terracotta-print .print-code-line.tall-line, .terracotta-print .print-code-lead.tall-line { break-inside: auto; page-break-inside: auto; }
+.terracotta-print table { break-inside: auto; }
+body.terracotta-mono { --paper-accent: #555; --paper-circle: #e3e1df; --paper-line: #bdb9b5; --paper-code: #f7f7f7; --paper-bg: #fff; }
+
+@media (max-width: 640px) {
+  body.terracotta-document:not(.terracotta-print) { padding: 28px 24px 56px; }
+  .terracotta-document h1 { font-size: 1.9em; }
+}
+@media print {
+  body.terracotta-document { max-width: none; padding: .45em; font-size: 12pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .terracotta-document pre { break-inside: auto; }
+  .terracotta-document a { color: inherit; }
+}

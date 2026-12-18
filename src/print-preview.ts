@@ -9,11 +9,13 @@ import { FontPicker } from './font-picker';
 import { icon } from './icons';
 import { printPrefix, printPreferences, optionsFromPreferences, copybookPreferences, type PrintSelection, type PrintOptions, type PrintPreferences, type PrintLayout } from '../shared/print';
 import type { DocumentView } from '../shared/types';
+import type { Theme } from '../shared/branding';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerURL;
 export class PrintPreview {
   readonly dialog = document.createElement('dialog');
   private snapshot!: DocumentView;
+  private theme: Theme = 'light';
   private preferences!: PrintPreferences;
   private generation = 0;
   private paintGeneration = 0;
@@ -39,7 +41,7 @@ export class PrintPreview {
   private textPages = new Map<number, { content: TextContent; offsets: number[] }>();
   private textRenders = new Set<pdfjs.TextLayer>();
   private printedSnapshot?: DocumentView;
-  constructor(private read: (id: string) => DocumentView | undefined, private media: (id: string, url: string) => string) {
+  constructor(private read: (id: string) => DocumentView | undefined, private media: (id: string, url: string) => string, private readTheme: () => Theme = () => 'light') {
     this.dialog.id = 'print-preview'; this.dialog.setAttribute('aria-label', '打印预览'); this.dialog.tabIndex = -1;
     this.dialog.innerHTML = `<header class="print-header"><div><strong>打印预览</strong><span id="print-document"></span></div><button id="print-close" aria-label="关闭打印预览">${icon('close')}</button></header>
       <div class="print-body"><aside class="print-settings"><div id="print-standard-settings"><label>纸张与版式<select id="print-layout"><option value="portrait">A4 纵向 · 单栏</option><option value="landscape-two-column">A4 横向 · 双栏</option></select></label><label>代码配色<select id="print-color"><option value="mono">黑白省墨</option><option value="light">浅色语法高亮</option></select></label><label>代码字号 <span class="print-unit">pt</span><input id="print-font" type="number" min="8" max="12" step="0.5"></label><label class="print-checkbox"><input id="print-lines" type="checkbox">显示代码行号</label></div><div id="copybook-settings" hidden><label>内容范围<select id="copybook-scope"><option value="document">整篇文档</option><option value="selection">选中内容</option></select></label><div id="copybook-selection-needed" hidden><p>在右侧拖选文字，再点“使用选区”。</p></div><div id="copybook-font-picker"></div><div id="copybook-latin-font-picker"></div><div id="copybook-font-sample" aria-label="英文字体示例">Aa Bb Cc · Hello!</div><label>字号 <span class="print-unit">pt</span><input id="copybook-size" type="number" min="14" max="28" step="1" value="18"></label><label>字色深浅<select id="copybook-ink"><option value="light">浅</option><option value="medium">中</option><option value="dark">深</option></select></label></div><div id="print-stale" hidden><span id="print-stale-text">原文已更新</span><button id="print-refresh">刷新预览</button></div><button id="print-save" disabled>保存 PDF…</button><p id="print-status" role="alert" hidden></p></aside>
@@ -91,6 +93,7 @@ export class PrintPreview {
   open(document: DocumentView, preferences?: PrintPreferences, returnFocus?: () => void, copybook?: { selection?: PrintSelection }) {
     if (this.worker) { this.returnFocus = undefined; this.close(); }
     this.returnFocus = returnFocus;
+    this.theme = this.readTheme();
     this.copybook = !!copybook; this.get('#print-pages').classList.toggle('copybook-pages', this.copybook); this.selection = copybook?.selection; this.selectionSnapshot = { ...document };
     this.get('#print-standard-settings').hidden = this.copybook; this.get('#copybook-settings').hidden = !this.copybook;
     this.dialog.querySelector('.print-header strong')!.textContent = this.copybook ? '字帖预览' : '打印预览';
@@ -146,12 +149,13 @@ export class PrintPreview {
     const signal = request.abort.signal;
     this.request = request;
     try {
-      const source = JSON.stringify([snapshot.id, snapshot.title, snapshot.path, snapshot.content, selection]);
+      const source = JSON.stringify([snapshot.id, snapshot.title, snapshot.path, snapshot.content, selection, this.theme]);
       if (source !== this.preparedSource) { this.prepared.clear(); this.preparedSource = source; }
       const key = JSON.stringify(options);
       let html = this.prepared.get(key);
       if (!html) {
-        const host = { id: snapshot.id, media: (url: string) => this.media(snapshot.id, url), link: () => {}, changed: () => {} };
+        const theme = this.theme;
+        const host = { id: snapshot.id, media: (url: string) => this.media(snapshot.id, url), link: () => {}, changed: () => {}, theme: () => theme };
         const prefix = options.copybook ? undefined : printPrefix(snapshot.content);
         if (prefix?.trim()) {
           void printHTML(prefix, snapshot.title, host, options, signal, true).then(first => {

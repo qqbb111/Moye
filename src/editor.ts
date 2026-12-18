@@ -15,6 +15,8 @@ import { copyIcon, checkIcon } from './code-icons';
 import { icon, type IconName } from './icons';
 import { textEdits, toggleMarkup, clearMarkup, tidyChineseMarkdown } from '../shared/markdown-tools';
 import { ARROWS, arrowLatex, type Arrow } from './arrows';
+import type { Theme } from '../shared/branding';
+import { decorateSectionHeading, sectionHeadingChildren, sectionHeadingPresentation } from './terracotta-heading';
 
 const sourceEffect = StateEffect.define<boolean>();
 const compositionEffect = StateEffect.define<boolean>();
@@ -75,7 +77,7 @@ function completeEmoji(context: CompletionContext) {
   return { from: match.from, options: Object.entries(emoji).map(([name, value]) => ({ label: `:${name}:`, detail: value, apply: `:${name}:`, type: 'text' })), validFor: /^:[a-z_0-9+-]*$/ };
 }
 export const sourceField = StateField.define({ create: () => false, update(value, transaction) { for (const effect of transaction.effects) if (effect.is(sourceEffect)) value = effect.value; return value; } });
-export type Host = { id: string; media: (url: string) => string; link: (url: string) => void; changed: (value: string) => void; codeWrap?: () => boolean; setCodeWrap?: (value: boolean) => void; workbuddy?: () => boolean; githubDark?: () => boolean; highlightWithEquals?: () => boolean };
+export type Host = { id: string; media: (url: string) => string; link: (url: string) => void; changed: (value: string) => void; theme?: () => Theme; codeWrap?: () => boolean; setCodeWrap?: (value: boolean) => void; workbuddy?: () => boolean; githubDark?: () => boolean; highlightWithEquals?: () => boolean };
 
 // Continuation lines keep a little more indent than the original code line.
 const hangingCodeIndent = EditorView.decorations.compute(['doc'], state => {
@@ -301,7 +303,7 @@ export function renderNode(node: MarkdownNode, host: Host): Node {
   if (node.type === 'inlineMath' || node.type === 'math') { const span = document.createElement('span'); span.innerHTML = katex.renderToString(node.value ?? '', { throwOnError: false, displayMode: node.type === 'math', strict: 'ignore', trust: false }); return span; }
   if (node.type === 'image') { const image = document.createElement('img'); image.src = host.media(node.url ?? ''); image.alt = node.alt ?? ''; return image; }
   if (node.type === 'footnoteReference') { const sup = document.createElement('sup'); sup.textContent = node.identifier ?? ''; return sup; }
-  const tags: Record<string, string> = { strong: 'strong', emphasis: 'em', delete: 'del', inlineCode: 'code', link: 'a', paragraph: 'p', break: 'br', list: node.ordered ? 'ol' : 'ul', listItem: 'li', blockquote: 'blockquote' };
+  const tags: Record<string, string> = { strong: 'strong', emphasis: 'em', delete: 'del', inlineCode: 'code', link: 'a', paragraph: 'p', break: 'br', list: node.ordered ? 'ol' : 'ul', listItem: 'li', blockquote: 'blockquote', sectionSubtitle: 'small', sectionGroup: 'span' };
   const element = document.createElement(tags[node.type] ?? 'span');
   if (node.type === 'list' && node.ordered) (element as HTMLOListElement).start = node.start ?? 1;
   if (node.type === 'link') { (element as HTMLAnchorElement).href = node.url ?? ''; element.onclick = event => { event.preventDefault(); host.link(node.url ?? ''); }; }
@@ -316,6 +318,12 @@ function appendChildren(parent: Element, children: MarkdownNode[], host: Host) {
     else if (tag?.[1] && stack.length > 1) stack.pop();
     else stack[stack.length - 1].append(renderNode(child, host));
   }
+}
+export function renderHeading(node: MarkdownNode, host: Host): HTMLElement {
+  const heading = document.createElement(`h${node.depth ?? 1}`);
+  appendChildren(heading, node.depth === 2 ? sectionHeadingChildren(node) : node.children ?? [], host);
+  if (host.theme?.() === 'terracotta') decorateSectionHeading(heading);
+  return heading;
 }
 class InlineWidget extends WidgetType {
   constructor(readonly kind: string, readonly content: string, readonly host: Host) { super(); }
@@ -640,6 +648,10 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
     if (node.type === 'paragraph' && /^\[toc\]$/i.test(raw.trim()) && block(node, 'toc')) return;
     if (node.type === 'image' && parent?.type === 'paragraph' && parent.children?.length === 1) { block(node, 'image', true); return; }
     if (node.type === 'heading') {
+      const presentation = sectionHeadingPresentation(node);
+      if (presentation) mark(presentation.title.from, presentation.title.to, 'md-section-ink');
+      for (const subtitle of presentation?.subtitles ?? []) ranges.push(Decoration.mark({ tagName: 'small', class: 'md-section-subtitle' }).range(subtitle.from, subtitle.to));
+      for (const marker of presentation?.markers ?? []) if (!active(marker.from, marker.to)) hide(marker.from, marker.to);
       const row = state.doc.lineAt(from);
       const prefix = /^#{1,6}(?:[ \t]+|$)/.exec(raw);
       const cls = `md-heading md-h${node.depth}`;
@@ -717,6 +729,15 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
   // YAML front matter stays readable, but receives a compact metadata block style.
   const yaml = /^---\n[\s\S]*?\n---(?:\n|$)/.exec(source);
   if (yaml) { const to = yaml[0].trimEnd().length; for (let n = 1; n <= state.doc.lineAt(to).number; n++) line(state.doc.line(n).from, 'md-frontmatter'); }
+  return Decoration.set(ranges, true);
+}
+function sectionTitleDecorations(state: EditorState, ast: MarkdownNode): DecorationSet {
+  if (state.field(sourceField)) return Decoration.none;
+  const ranges: ReturnType<Decoration['range']>[] = [];
+  walk(ast, node => {
+    const presentation = sectionHeadingPresentation(node);
+    if (presentation && presentation.title.from < presentation.title.to) ranges.push(Decoration.mark({ class: 'md-section-title' }).range(presentation.title.from, presentation.title.to));
+  });
   return Decoration.set(ranges, true);
 }
 function highlightSelection(view: EditorView): boolean {
@@ -969,7 +990,7 @@ function smartEnter(view: EditorView, ast: MarkdownNode): boolean {
 }
 export class MarkdownEditor {
   readonly view: EditorView;
-  private readonly preview: StateField<{ ast: MarkdownNode; decorations: DecorationSet }>;
+  private readonly preview: StateField<{ ast: MarkdownNode; decorations: DecorationSet; sectionTitles: DecorationSet }>;
   private modeViewport?: { doc: EditorState['doc']; origin: ViewportAnchor; destinationTop: number | null };
   constructor(parent: HTMLElement, content: string, readonly host: Host) {
     let compositionSequence = 0;
@@ -978,9 +999,9 @@ export class MarkdownEditor {
       if (view.compositionStarted) { finishComposition(view, sequence); return; }
       if (view.state.field(compositionField)) { view.dispatch({ effects: compositionEffect.of(false) }); host.changed(view.state.doc.toString()); }
     })); };
-    const preview = StateField.define<{ ast: MarkdownNode; decorations: DecorationSet }>({
-      create(state) { const ast = parseMarkdown(state.doc.toString()); return { ast, decorations: previewDecorations(state, ast, host) }; },
-      update(value, transaction) { if (transaction.state.field(compositionField)) return { ast: value.ast, decorations: value.decorations.map(transaction.changes) };
+    const preview = StateField.define<{ ast: MarkdownNode; decorations: DecorationSet; sectionTitles: DecorationSet }>({
+      create(state) { const ast = parseMarkdown(state.doc.toString()); return { ast, decorations: previewDecorations(state, ast, host), sectionTitles: sectionTitleDecorations(state, ast) }; },
+      update(value, transaction) { if (transaction.state.field(compositionField)) return { ast: value.ast, decorations: value.decorations.map(transaction.changes), sectionTitles: value.sectionTitles.map(transaction.changes) };
         const ast = transaction.docChanged || transaction.startState.field(compositionField) ? parseMarkdown(transaction.state.doc.toString()) : value.ast;
         if (transaction.docChanged || transaction.selection || transaction.effects.length) {
           // Keep measured block heights through edits. Falling back to one text line can
@@ -993,9 +1014,9 @@ export class MarkdownEditor {
               if (mappedFrom < mappedTo) layouts.set(`${mappedFrom}:${mappedTo}:${widget.kind}`, widget.layout);
             }
           });
-          return { ast, decorations: previewDecorations(transaction.state, ast, host, layouts) };
+          return { ast, decorations: previewDecorations(transaction.state, ast, host, layouts), sectionTitles: sectionTitleDecorations(transaction.state, ast) };
         } return value; },
-      provide: field => EditorView.decorations.from(field, value => value.decorations),
+      provide: field => [EditorView.decorations.from(field, value => value.decorations), EditorView.outerDecorations.from(field, value => value.sectionTitles)],
     });
     this.preview = preview;
     const keepCursorInListBody = EditorState.transactionFilter.of(transaction => {
@@ -1237,7 +1258,7 @@ export class MarkdownEditor {
 export async function exportHTML(source: string, host: Host): Promise<string> {
   const root = document.createElement('article');
   const render = (node: MarkdownNode): Node => {
-    if (node.type === 'heading') { const heading = document.createElement(`h${node.depth}`); for (const child of node.children ?? []) heading.append(renderNode(child, host)); return heading; }
+    if (node.type === 'heading') return renderHeading(node, host);
     if (node.type === 'thematicBreak') return document.createElement('hr');
     if (node.type === 'code') { const pre = document.createElement('pre'); const code = document.createElement('code'); code.textContent = node.value ?? ''; pre.append(code); return pre; }
     if (node.type === 'table') { const table = document.createElement('table'); (node.children ?? []).forEach((row, index) => { const tr = document.createElement('tr'); (row.children ?? []).forEach((cell, col) => { const td = document.createElement(index || node.header === false ? 'td' : 'th'); td.style.textAlign = node.align?.[col] ?? ''; for (const child of cell.children ?? []) td.append(renderNode(child, host)); tr.append(td); }); table.append(tr); }); return table; }

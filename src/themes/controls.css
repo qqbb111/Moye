@@ -1,6 +1,5 @@
 .moye-icon { width: 16px; height: 16px; display: inline-block; flex: 0 0 auto; fill: currentColor; vertical-align: middle; pointer-events: none; }
 .app-mark { display: inline-flex; align-items: center; }
-.app-mark .moye-icon { width: 20px; height: 20px; }
 .window-controls button { display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 0; }
 .window-controls .moye-icon { width: 12px; height: 12px; }
 .window-controls button:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); }
@@ -44,7 +43,31 @@ details[open] > summary .tree-chevron { transform: rotate(90deg); }
   --border: #dfe3df; --hover: #e6ebe6; --link: #47786b; --code: #edf0ea;
   --accent-soft: #dfece4; --chrome: #f5f5f0; --selection: #8dbda74d; --highlight-tint: #a97e4b;
   --reading-width: 880px; --sidebar-width: 256px;
+  --scrollbar-thumb: color-mix(in srgb, var(--fg) 30%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--fg) 48%, transparent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--fg) 65%, transparent);
   font-family: var(--ui-font); font-synthesis: weight;
+}
+/* Share native scrollbars across editors, sidebars and top-layer panels.
+   Keep overflow and the tab strip's deliberately hidden scrollbar unchanged. */
+@media (forced-colors: none) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    min-width: 28px; min-height: 28px;
+    border: 2px solid transparent; border-radius: 6px;
+    background: var(--scrollbar-thumb); background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-thumb:active { background-color: var(--scrollbar-thumb-active); }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  /* The select picker lives in a UA shadow tree, so use its standard API. */
+  dialog select::picker(select) { scrollbar-color: var(--scrollbar-thumb) transparent; scrollbar-width: thin; }
+}
+:root[data-code-theme]:not([data-code-theme='theme']) .code-content .cm-scroller {
+  --scrollbar-thumb: color-mix(in srgb, var(--code-foreground) 30%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--code-foreground) 48%, transparent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--code-foreground) 65%, transparent);
 }
 :root[data-theme='dark'] {
   --bg: #202426; --fg: #dce0df; --muted: #9aa5a1; --surface: #1b1f21;
@@ -58,7 +81,6 @@ details[open] > summary .tree-chevron { transform: rotate(90deg); }
 }
 .titlebar { height: 35px; background: var(--chrome); }
 .app-mark { gap: 8px; margin: 0 16px; color: var(--muted); }
-.app-mark .moye-icon { width: 17px; height: 17px; }
 .brand-name { font: 600 12px/1 var(--ui-font); letter-spacing: .3px; }
 .menubar { height: 34px; padding: 0 12px; background: var(--chrome); border-bottom: 1px solid var(--border); gap: 1px; }
 .menubar > button { height: 27px; padding: 0 10px; border-radius: 5px; font-size: 12px; }
@@ -190,6 +212,15 @@ dialog:focus-visible { outline: none; }
 .md-checkbox, dialog input[type=checkbox] { accent-color: var(--ui-accent); }
 
 /* CodeMirror draws document ranges itself, but uses the system Highlight for focused widgets. */
+:root { --selection-blend: multiply; }
+:root:is([data-theme='dark'], [data-theme='copilot'], [data-theme='workbuddy'], [data-theme='transparent']) { --selection-blend: screen; }
+/* Paint ranges over opaque inline backgrounds without covering the glyphs.
+   The cursor/tooltip layers remain above this non-interactive overlay. */
+.markdown-editor > .cm-scroller > .cm-selectionLayer {
+  z-index: 5 !important;
+  mix-blend-mode: var(--selection-blend);
+  pointer-events: none;
+}
 .markdown-editor .cm-content { --widget-selection: var(--selection); }
 .markdown-editor .cm-content :focus:not(.cm-content)::selection,
 .markdown-editor .cm-content :focus:not(.cm-content) *::selection {
@@ -252,7 +283,6 @@ dialog:focus-visible { outline: none; }
 :root[data-theme='workbuddy'] { --chrome: #191c1b; --surface: #191c1b; }
 .titlebar { height: 48px; padding-left: 18px; gap: 22px; border-bottom: 1px solid var(--border); }
 .app-mark { margin: 0; gap: 8px; flex-shrink: 0; color: var(--fg); }
-.app-logo { width: 28px; height: 28px; }
 .brand-name { display: flex; align-items: baseline; gap: 6px; font: 600 14px/1 var(--ui-font); letter-spacing: 1px; }
 .menubar { flex: 1; min-width: 0; padding: 0; height: 100%; border: 0; background: transparent; -webkit-app-region: drag; gap: 2px; }
 .menubar button { -webkit-app-region: no-drag; }
@@ -321,7 +351,6 @@ body.tab-dragging, body.tab-dragging * { cursor: grabbing !important; user-selec
 }
 @media (max-width: 700px) {
   .titlebar { gap: 8px; }
-  .app-logo { width: 25px; height: 25px; }
   .brand-name { font-size: 12px; }
   .menubar > button { padding: 0 5px; font-size: 11px; }
 }

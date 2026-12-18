@@ -3277,3 +3277,267 @@ test('箭头 PDF 与字帖保留方向和上下标注，导出期间不联网且
     expect(remote).toEqual([]);
   } finally { await application.close(); }
 });
+
+test('陶土纸页离线字体、标题编辑与独立 HTML 保留混排和原文', async ({}, info) => {
+  test.setTimeout(120000);
+  const initial = await launch();
+  let { application, page } = initial;
+  const { directory, profile } = initial;
+  const source = (await fs.readFile(path.join(root, 'docs/陶土纸页示例.md'), 'utf8')).replace(/\r\n/g, '\n');
+  try {
+    const native = await application.browserWindow(page);
+    await native.evaluate(window => { window.setBounds({ width: 1120, height: 1050 }); window.show(); window.focus(); });
+    await page.context().setOffline(true);
+    await setContent(page, source);
+    await page.getByRole('button', { name: '主题', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: '陶土 · 纸页', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'terracotta');
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const slot = current(page);
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(253, 253, 253)');
+    await expect(slot.locator('.md-h2').first()).toHaveCSS('font-weight', '400');
+    await expect(slot.locator('.md-h2').first().locator('.md-section-title')).toHaveCount(1);
+    await expect(slot.locator('.md-section-subtitle').first()).toContainText('Reading & Space');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('DOM.enable'); await cdp.send('CSS.enable');
+    const actualFonts: Record<string, unknown> = {};
+    for (const [name, selector, families] of [
+      ['heading', '.editor-slot:not([hidden]) .md-h2', ['Noto Serif SC', 'Cascadia Mono']],
+      ['body', '.editor-slot:not([hidden]) .cm-line:has(.md-strong)', ['Noto Sans SC', 'Cascadia Mono']],
+    ] as const) {
+      const { root: documentRoot } = await cdp.send('DOM.getDocument');
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: documentRoot.nodeId, selector });
+      const { nodeIds } = await cdp.send('DOM.querySelectorAll', { nodeId, selector: '*' });
+      const fonts = (await Promise.all([nodeId, ...nodeIds].map(nodeId => cdp.send('CSS.getPlatformFontsForNode', { nodeId })))).flatMap(result => result.fonts); actualFonts[name] = fonts;
+      for (const family of families) expect(fonts.some(font => (font.familyName === family || font.familyName.startsWith(family + ' ')) && font.isCustomFont && font.glyphCount > 0), JSON.stringify(fonts)).toBe(true);
+    }
+    await fs.writeFile(info.outputPath('actual-fonts.json'), JSON.stringify(actualFonts, null, 2));
+    await page.mouse.move(5, 5);
+    await page.screenshot({ path: info.outputPath('terracotta-desktop.png') });
+    await page.screenshot({ path: path.join(root, 'docs/terracotta.png') });
+
+    // Click a real Chinese glyph and compose text inside the decorated title.
+    const insertion = source.indexOf('阅读与留白') + 2;
+    const point = await page.evaluate(position => {
+      const view = (window as any).__editor.active().view, rect = view.coordsAtPos(position);
+      return { x: rect.left, y: (rect.top + rect.bottom) / 2 };
+    }, insertion);
+    await page.mouse.click(point.x, point.y);
+    expect(await page.evaluate(() => (window as any).__editor.active().view.state.selection.main.head)).toBe(insertion);
+    await cdp.send('Input.imeSetComposition', { text: 'zhongwen', selectionStart: 8, selectionEnd: 8 });
+    await cdp.send('Input.insertText', { text: '中文' });
+    await expect.poll(() => content(page)).toBe(source.slice(0, insertion) + '中文' + source.slice(insertion));
+    await page.keyboard.press('Control+z'); await expect.poll(() => content(page)).toBe(source);
+    await cdp.detach();
+
+    // A long title wraps in the same text flow at Windows-style scaling.
+    const longTitle = '## 这一节包含一个很长的中文标题用来检查窄窗口下的折行和光标位置 <small>Long Heading Notes</small>';
+    await setContent(page, longTitle + '\n\n正文 **Bold 700**\n\nEND');
+    await native.evaluate(window => { window.setBounds({ width: 640, height: 780 }); window.webContents.setZoomFactor(1.25); });
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect.poll(() => slot.locator('.markdown-editor > .cm-scroller').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    const narrowImage = await native.evaluate(async window => (await window.capturePage()).toDataURL());
+    await fs.writeFile(info.outputPath('terracotta-narrow-125.png'), Buffer.from(narrowImage.split(',')[1], 'base64'));
+    await fs.writeFile(info.outputPath('narrow-layout.json'), JSON.stringify(await page.evaluate(() => ({ width: innerWidth, dpr: devicePixelRatio, app: document.querySelector('#app')!.getBoundingClientRect().toJSON(), content: document.querySelector('.markdown-editor > .cm-scroller > .cm-content')!.getBoundingClientRect().toJSON() })), null, 2));
+    expect(await slot.locator('.markdown-editor > .cm-scroller').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(slot.locator('.md-h2 .md-section-subtitle')).toContainText('Long Heading Notes');
+    await native.evaluate(window => { window.webContents.setZoomFactor(1); window.setBounds({ width: 1120, height: 1050 }); });
+    const semanticSource = source.replace('</small>', '</small> **<small>Outer Bold</small>** *<small>Outer Italic</small>*');
+    await setContent(page, semanticSource);
+    await expect(slot.locator('.md-section-subtitle').filter({ hasText: 'Outer Bold' })).toHaveCSS('font-weight', '700');
+    await expect(slot.locator('.md-section-subtitle').filter({ hasText: 'Outer Italic' })).toHaveCSS('font-style', 'italic');
+    const target = path.join(directory, 'terracotta.html'); await chooseSave(application, target); await execute(page, 'export-html');
+    await expect.poll(() => fs.stat(target).then(x => x.size).catch(() => 0), { timeout: 30000 }).toBeGreaterThan(100000);
+    const html = await fs.readFile(target, 'utf8'); expect(html).toContain('data:font/woff2;base64,');
+    const opened = application.waitForEvent('window');
+    await application.evaluate(({ BrowserWindow }, file) => { const preview = new BrowserWindow({ width: 700, height: 950, show: true }); void preview.loadFile(file); }, target);
+    const exported = await opened;
+    await exported.locator('h2').first().waitFor(); await exported.evaluate(() => document.fonts.ready);
+    await expect(exported.locator('h2 .md-section-title').first()).toContainText('阅读与留白');
+    await expect(exported.locator('body')).toHaveCSS('background-color', 'rgb(253, 253, 253)');
+    expect(await exported.evaluate(() => document.fonts.check('16px "Moye Noto Sans SC"', '中文'))).toBe(true);
+    expect(await exported.locator('a').first().getAttribute('href')).toBe('https://fonts.google.com/noto');
+    await expect(exported.locator('.md-section-subtitle').filter({ hasText: 'Outer Bold' })).toHaveCSS('font-weight', '700');
+    await expect(exported.locator('.md-section-subtitle').filter({ hasText: 'Outer Italic' })).toHaveCSS('font-style', 'italic');
+    await exported.screenshot({ path: info.outputPath('terracotta-html.png'), fullPage: true });
+    await exported.close();
+    expect(await content(page)).toBe(semanticSource);
+    await setContent(page, source);
+    await application.close();
+    ({ application, page } = await launch(profile));
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'terracotta');
+    expect(await content(page)).toBe(source);
+  } finally { await application.close(); }
+});
+
+test('陶土纸页 PDF 单双栏保留字体、链接、长代码与表格末行', async ({}, info) => {
+  test.setTimeout(180000);
+  const { application, page, directory } = await launch();
+  try {
+    await page.context().setOffline(true);
+    await execute(page, 'terracotta');
+    const rows = Array.from({ length: 48 }, (_, i) => `| ROW_${String(i).padStart(3, '0')} | 中文说明与 **重要信息** |`);
+    const source = '# 陶土纸页 PDF\n\n## 清楚的层次 <small>Clear Type</small>\n\n[阅读链接](https://example.org/read)与**加粗正文**、`inline_code`。\n\n- 列表第一项\n- 列表第二项\n\n> 引用文字。\n\n```cpp\n' + Array.from({ length: 55 }, (_, i) => `int CODE_${String(i).padStart(3, '0')} = ${i};` + (i === 5 ? ' // ' + '长注释'.repeat(65) : '')).join('\n') + '\n```\n\n## 数据记录 <small>Data Records</small>\n\n| HEADER | 中文说明 |\n| --- | --- |\n' + rows.join('\n') + '\n\nDOCUMENT_END';
+    await setContent(page, source); await execute(page, 'export-pdf');
+    await expect(page.locator('#print-save')).toBeEnabled({ timeout: 45000 });
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    for (const [layout, color] of [['portrait', 'light'], ['landscape-two-column', 'mono']]) {
+      await page.locator('#print-layout').selectOption(layout); await page.locator('#print-color').selectOption(color);
+      await expect(page.locator('#print-save')).toBeEnabled({ timeout: 45000 });
+      const token = await page.locator('#print-preview').getAttribute('data-preview-id');
+      const bytes = new Uint8Array(await application.evaluate((_electron, token) => {
+        const api = (globalThis as any).__moyeTest;
+        return [...api.pdfPreviews.get([...api.windows.keys()][0], token).bytes];
+      }, token));
+      await fs.writeFile(info.outputPath(`terracotta-${layout}.pdf`), bytes);
+      const loading = getDocument({ data: bytes, useSystemFonts: false });
+      try {
+        const pdf = await loading.promise; let complete = ''; let links = 0;
+        for (let number = 1; number <= pdf.numPages; number++) {
+          const sheet = await pdf.getPage(number);
+          const text = (await sheet.getTextContent()).items.map(item => 'str' in item ? item.str : '').join('');
+          complete += text;
+          links += (await sheet.getAnnotations()).filter(item => item.url === 'https://example.org/read').length;
+        }
+        expect(complete).toContain('清楚的层次'); expect(complete).toContain('DOCUMENT_END'); expect(links).toBeGreaterThan(0);
+        expect(complete.match(/ROW_\d{3}/g)).toEqual(rows.map((_, i) => `ROW_${String(i).padStart(3, '0')}`));
+        expect(complete.match(/CODE_\d{3}/g)).toEqual(Array.from({ length: 55 }, (_, i) => `CODE_${String(i).padStart(3, '0')}`));
+      } finally { await loading.destroy(); }
+      const canvas = page.locator('#print-preview canvas[data-ready="true"]').first(); await expect(canvas).toBeVisible();
+      const image = await canvas.evaluate(canvas => (canvas as HTMLCanvasElement).toDataURL());
+      await fs.writeFile(info.outputPath(`terracotta-${layout}.png`), Buffer.from(image.split(',')[1], 'base64'));
+    }
+    const target = path.join(directory, 'saved.pdf'); await chooseSave(application, target); await page.locator('#print-save').click();
+    await expect(page.locator('#print-preview')).toBeHidden();
+    expect((await fs.readFile(target)).subarray(0, 5).toString()).toBe('%PDF-');
+    expect(await content(page)).toBe(source);
+  } finally { await application.close(); }
+});
+
+// Read the rendered pixels, not just the presence of CodeMirror's hidden selection rectangles.
+async function selectedPaperPixels(application: ElectronApplication, page: Page, from: number, to: number, color = [233, 215, 206]) {
+  const bounds = await page.evaluate(({ from, to }) => {
+    const view = (window as any).__editor.active().view;
+    const start = view.coordsAtPos(from, 1), end = view.coordsAtPos(to, -1);
+    return { left: start.left + 1, right: end.right - 1, top: Math.max(start.top, end.top) + 2, bottom: Math.min(start.bottom, end.bottom) - 2, width: innerWidth };
+  }, { from, to });
+  const native = await application.browserWindow(page);
+  const png = await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64'));
+  return application.evaluate(({ nativeImage }, { bounds, png, color }) => {
+    const image = nativeImage.createFromDataURL('data:image/png;base64,' + png);
+    const size = image.getSize(), pixels = image.toBitmap(), scale = size.width / bounds.width;
+    let total = 0, selected = 0;
+    for (let y = Math.ceil(bounds.top * scale); y < Math.floor(bounds.bottom * scale); y++) for (let x = Math.ceil(bounds.left * scale); x < Math.floor(bounds.right * scale); x++) {
+      const at = (y * size.width + x) * 4; total++;
+      if (Math.abs(pixels[at] - color[2]) < 5 && Math.abs(pixels[at + 1] - color[1]) < 5 && Math.abs(pixels[at + 2] - color[0]) < 5) selected++;
+    }
+    return { total, selected, fraction: selected / total };
+  }, { bounds, png, color });
+}
+
+test('陶土标题真实拖选、反向选择与跨段选择保持可见并正确复制', async ({}, info) => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1100, height: 850 }); window.show(); window.focus(); });
+    await execute(page, 'terracotta');
+    const raw = '上方正文\n\n## 2. 为什么 waitpid 暂时拿不到 RE\n\n下方正文与选区。';
+    await setContent(page, raw); await page.evaluate(async () => { document.querySelector('.md-h2')!.getBoundingClientRect(); await document.fonts.ready; await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
+    const from = raw.indexOf('为什么'), to = raw.indexOf(' RE') + 3;
+    for (const reverse of [false, true]) {
+      await page.evaluate(() => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: 0 } }); view.focus(); });
+      const points = await page.evaluate(({ from, to }) => {
+        const view = (window as any).__editor.active().view;
+        const point = (position: number) => { const rect = view.coordsAtPos(position); return { x: rect.left, y: (rect.top + rect.bottom) / 2 }; };
+        return { start: point(from), end: point(to) };
+      }, { from, to });
+      const start = reverse ? points.end : points.start, end = reverse ? points.start : points.end;
+      await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y, { steps: 12 });
+      await expect.poll(() => page.evaluate(() => { const view = (window as any).__editor.active().view; return view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to); })).toBe(raw.slice(from, to));
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const pixels = await selectedPaperPixels(application, page, from, to);
+      await fs.writeFile(info.outputPath(reverse ? 'reverse-selection.png' : 'mouse-held-selection.png'), Buffer.from(await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64')), 'base64'));
+      await page.mouse.up();
+      expect.soft(pixels.fraction, JSON.stringify(pixels)).toBeGreaterThan(.25);
+      await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw.slice(from, to));
+    }
+    await page.evaluate(({ from, to }) => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: from, head: to } }); view.focus(); }, { from: raw.indexOf('上方'), to: raw.length });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect((await selectedPaperPixels(application, page, from, to)).fraction).toBeGreaterThan(.25);
+    await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
+    expect(await content(page)).toBe(raw);
+  } finally { await application.close(); }
+});
+
+test('陶土标题术语不降级，列表引用与首字查找保持正确层级', async ({}, info) => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 1080, height: 1060 }); window.show(); window.focus(); });
+    await execute(page, 'terracotta');
+    const raw = '## 2. 为什么 **waitpid** 暂时拿不到 RE\n\n## 使用 C++ 与 SQL\n\n## 普通标题 <small>Notes & **Details** [Link](https://example.org)</small>\n\n1. ## 有序标题\n\n- ## 无序标题\n\n> ## 引用标题\n\n标题首字查找\n第二行 Setext\n---\n\n结尾';
+    await setContent(page, raw);
+    await page.evaluate(async () => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: view.state.doc.length } }); document.body.getBoundingClientRect(); await document.fonts.ready; await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
+    const title = current(page).locator('.md-h2');
+    await expect(title.first().locator('.md-section-subtitle')).toHaveCount(0);
+    await expect(title.nth(1).locator('.md-section-subtitle')).toHaveCount(0);
+    const term = await title.first().evaluate(heading => { const walker = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT); while (walker.nextNode()) if (walker.currentNode.textContent?.includes(' RE')) return getComputedStyle(walker.currentNode.parentElement!).fontSize; });
+    expect(term).toBe('24px');
+    await expect(title.first().locator('.md-strong')).toHaveCSS('font-weight', '700');
+    await expect(title.nth(2).locator('small .md-strong')).toHaveCSS('font-weight', '700');
+    await expect(title.nth(2).locator('small')).toContainText('Notes & Details Link');
+    for (const [label, marker] of [['有序标题', '.md-list-number'], ['无序标题', '.md-bullet']]) {
+      const geometry = await title.filter({ hasText: label }).evaluate((heading, marker) => {
+        const label = heading.querySelector('.md-section-title')!.getBoundingClientRect(), bullet = heading.querySelector(marker)!.getBoundingClientRect();
+        const style = getComputedStyle(heading), line = getComputedStyle(heading, '::after');
+        return { label: label.left, marker: bullet.right, rule: heading.getBoundingClientRect().left + parseFloat(line.left), indent: parseFloat(style.paddingLeft) };
+      }, marker);
+      expect(geometry.indent).toBeGreaterThanOrEqual(22);
+      expect(geometry.label).toBeGreaterThanOrEqual(geometry.marker - 1);
+      expect(geometry.rule).toBeGreaterThanOrEqual(geometry.marker - 1);
+    }
+    const quote = title.filter({ hasText: '引用标题' });
+    await expect(quote).toHaveCSS('color', 'rgb(26, 26, 26)');
+    expect(Math.abs((await quote.boundingBox())!.height - (await title.nth(1).boundingBox())!.height)).toBeLessThan(1);
+    await expect(title.filter({ hasText: '第二行 Setext' })).toHaveClass(/md-heading-continuation/);
+    await fs.writeFile(info.outputPath('nested-headings.png'), Buffer.from(await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64')), 'base64'));
+    await page.keyboard.press('Control+f'); await page.getByPlaceholder('查找').fill('标题首字'); await page.getByPlaceholder('查找').press('Enter');
+    await page.evaluate(() => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: view.state.doc.length } }); });
+    await expect(current(page).locator('.cm-searchMatch')).toHaveCount(1);
+    const hit = current(page).locator('.cm-searchMatch');
+    const color = await hit.evaluate(element => getComputedStyle(element).backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number));
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const first = raw.indexOf('标题首字');
+    const paint = await selectedPaperPixels(application, page, first, first + 1, color);
+    expect(paint.fraction, JSON.stringify(paint)).toBeGreaterThan(.25);
+    await fs.writeFile(info.outputPath('first-character-search.png'), Buffer.from(await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64')), 'base64'));
+    await page.keyboard.press('Escape');
+    expect(await content(page)).toBe(raw);
+  } finally { await application.close(); }
+});
+
+test('陶土长标题与 Setext 跨行选区在缩放、主题及源码切换后保留', async ({}, info) => {
+  const { application, page } = await launch();
+  try {
+    const native = await application.browserWindow(page); await native.evaluate(window => { window.setBounds({ width: 660, height: 900 }); window.webContents.setZoomFactor(1.25); window.show(); window.focus(); });
+    await execute(page, 'terracotta');
+    const raw = '## 这是一个很长的标题用于检查窄窗口中跨行的中文选择与 English terms 和数字 2026 是否完整可见\n\n连续的第一行标题\n第二行包含 RE 与 SQL\n---\n\n结尾';
+    await setContent(page, raw);
+    await page.evaluate(async () => { document.body.getBoundingClientRect(); await document.fonts.ready; await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
+    const from = raw.indexOf('这是'), to = raw.indexOf('\n---');
+    await page.evaluate(({ from, to }) => { const view = (window as any).__editor.active().view; view.dispatch({ selection: { anchor: to, head: from } }); view.focus(); }, { from, to });
+    const range = () => page.evaluate(() => { const view = (window as any).__editor.active().view; return { anchor: view.state.selection.main.anchor, head: view.state.selection.main.head, text: view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to) }; });
+    const selected = await range();
+    await page.keyboard.press('Control+c'); expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw.slice(from, to));
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect((await selectedPaperPixels(application, page, from, from + 8)).fraction).toBeGreaterThan(.25);
+    expect((await selectedPaperPixels(application, page, raw.indexOf('第二行'), to)).fraction).toBeGreaterThan(.25);
+    await fs.writeFile(info.outputPath('wrapped-selection-125.png'), Buffer.from(await native.evaluate(async window => (await window.capturePage()).toPNG().toString('base64')), 'base64'));
+    for (const command of ['dark', 'terracotta', 'toggle-source', 'toggle-source']) {
+      await execute(page, command); expect(await range()).toEqual(selected); expect(await content(page)).toBe(raw);
+    }
+    await page.keyboard.insertText('替换'); await expect.poll(() => content(page)).toBe(raw.slice(0, from) + '替换' + raw.slice(to));
+    await page.keyboard.press('Control+z'); await expect.poll(() => content(page)).toBe(raw);
+    expect(await range()).toEqual(selected);
+    expect(await current(page).locator('.markdown-editor > .cm-scroller').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  } finally { await application.close(); }
+});

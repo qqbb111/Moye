@@ -8,9 +8,9 @@ import './themes/code.css';
 import './themes/controls.css';
 import './themes/workbuddy.css';
 import './themes/transparent.css';
+import './themes/terracotta.css';
 import { icon, type IconName } from './icons';
-import logo from '../assets/moye.svg?url';
-import { APP_NAME, APP_SHORT_NAME, isTheme, THEMES } from '../shared/branding';
+import { APP_NAME, APP_SHORT_NAME, isTheme, isLightTheme, THEMES } from '../shared/branding';
 import { draftImageName } from '../shared/media-url';
 import { markdownStatistics, toggleMarkup, applyEdits } from '../shared/markdown-tools';
 import { CODE_THEME_OPTIONS, followingCodeTheme } from '../shared/code-theme';
@@ -28,7 +28,7 @@ import type { WorkspaceView, WorkspaceUpdate, WorkspaceDocumentUpdate, DocumentV
 const bridge = window.moye;
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const app = $('#app');
-app.innerHTML = `<header class="titlebar"><span class="app-mark" title="${APP_NAME}"><img class="app-logo" src="${logo}" alt=""><span class="brand-name">${APP_SHORT_NAME}</span></span><nav class="menubar" aria-label="应用操作">${['文件', '编辑', '主题'].map(label => `<button type="button" data-toolbar-menu="${label}" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">${label}</button>`).join('')}<button id="settings-open" data-command="preferences" title="设置" aria-label="设置">${icon('settings-gear')}<span>设置</span></button></nav><div class="window-controls"><button data-control="minimize" aria-label="最小化" title="最小化">${icon('chrome-minimize')}</button><button data-control="maximize" aria-label="最大化" title="最大化">${icon('chrome-maximize')}</button><button data-control="close" aria-label="关闭窗口" title="关闭窗口">${icon('chrome-close')}</button></div></header>
+app.innerHTML = `<header class="titlebar"><span class="app-mark" title="${APP_NAME}"><span class="brand-name">${APP_SHORT_NAME}</span></span><nav class="menubar" aria-label="应用操作">${['文件', '编辑', '主题'].map(label => `<button type="button" data-toolbar-menu="${label}" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">${label}</button>`).join('')}<button id="settings-open" data-command="preferences" title="设置" aria-label="设置">${icon('settings-gear')}<span>设置</span></button></nav><div class="window-controls"><button data-control="minimize" aria-label="最小化" title="最小化">${icon('chrome-minimize')}</button><button data-control="maximize" aria-label="最大化" title="最大化">${icon('chrome-maximize')}</button><button data-control="close" aria-label="关闭窗口" title="关闭窗口">${icon('chrome-close')}</button></div></header>
   <div class="workspace"><aside id="sidebar" hidden><div class="sidebar-tabs"><button data-library="outline" class="active">${icon('list-tree')}大纲</button><button data-library="files">${icon('files')}文件</button><button data-library="drafts">${icon('history')}草稿</button></div><label class="sidebar-filter">${icon('search')}<input id="sidebar-filter" type="search" aria-label="筛选侧栏" placeholder="筛选当前列表…" autocomplete="off"></label><div id="sidebar-content"></div><button id="sidebar-open-folder" class="sidebar-bottom" hidden>${icon('folder-opened')}打开文件夹…</button></aside><div id="sidebar-resize" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin="200" aria-valuemax="420" aria-valuenow="256" tabindex="0" hidden></div>
   <main><div id="tabbar" hidden><div id="tabs" role="tablist" aria-label="打开的文档"></div><button id="add-tab" aria-label="新建标签页" title="新建标签页">${icon('add')}</button></div><div id="editor-stage"></div><div id="empty" hidden><button id="new-empty">${icon('new-file')}新建文档</button><button id="open-empty">${icon('folder-opened')}打开文件…</button></div><footer><button id="toggle-sidebar" aria-label="切换侧栏" title="切换侧栏 Ctrl+Shift+L">${icon('layout-sidebar-left')}</button><button id="source-mode" aria-label="源码模式" title="源码模式 Ctrl+/">${icon('code')}</button><span id="save-status" role="status"></span><span class="footer-space"></span><button id="word-count" title="字数统计">0 字</button></footer></main></div>
   <div id="menu" role="menu" aria-label="编辑操作" hidden></div><div id="toast" role="status" hidden></div>
@@ -92,7 +92,7 @@ function link(url: string) {
 function ensureEditor(doc: DocumentView) {
   if (slots.has(doc.id)) return;
   const element = document.createElement('div'); element.className = 'editor-slot'; element.dataset.documentId = doc.id; element.id = `document-panel-${doc.id}`; element.setAttribute('role', 'tabpanel'); element.setAttribute('aria-labelledby', `document-tab-${doc.id}`); element.hidden = doc.id !== workspace.activeId; $('#editor-stage').append(element);
-  const editor = new MarkdownEditor(element, doc.content, { id: doc.id, media: url => media(doc.id, url), link, changed: content => changed(doc.id, content), codeWrap: () => !!workspace.preferences.codeWrap, setCodeWrap: value => { void run(() => bridge.updatePreferences({ codeWrap: value })); }, workbuddy: () => workspace.preferences.theme === 'workbuddy', githubDark: () => workspace.preferences.codeTheme === 'github-dark', highlightWithEquals: () => commandKeys('highlight', workspace.preferences.shortcuts).includes('=') });
+  const editor = new MarkdownEditor(element, doc.content, { id: doc.id, media: url => media(doc.id, url), link, changed: content => changed(doc.id, content), codeWrap: () => !!workspace.preferences.codeWrap, setCodeWrap: value => { void run(() => bridge.updatePreferences({ codeWrap: value })); }, theme: () => workspace.preferences.theme, workbuddy: () => workspace.preferences.theme === 'workbuddy', githubDark: () => workspace.preferences.codeTheme === 'github-dark', highlightWithEquals: () => commandKeys('highlight', workspace.preferences.shortcuts).includes('=') });
   slots.set(doc.id, { element, editor, applying: false });
   element.addEventListener('paste', event => {
     let file = [...(event.clipboardData?.files ?? [])].find(file => file.type.startsWith('image/'));
@@ -352,7 +352,7 @@ function render() {
   maximize.title = workspace.maximized ? '还原' : '最大化'; maximize.setAttribute('aria-label', maximize.title);
   const sidebarIcon = preferences.sidebar ? 'layout-sidebar-left' : 'layout-sidebar-left-off';
   if ($('#toggle-sidebar svg').dataset.icon !== sidebarIcon) $('#toggle-sidebar').innerHTML = icon(sidebarIcon);
-  const palette = (workspace.codeTheme ?? followingCodeTheme(preferences.theme === 'light')).palette;
+  const palette = (workspace.codeTheme ?? followingCodeTheme(isLightTheme(preferences.theme))).palette;
   for (const [key, value] of Object.entries(palette)) document.documentElement.style.setProperty(['background', 'foreground', 'border'].includes(key) ? `--code-${key}` : `--syntax-${key}`, value);
   settings.updateCodeTheme();
   syncSidebar(!!preferences.sidebar); $('#tabbar').hidden = !workspace.documents.length || preferences.tabs === false;
@@ -926,7 +926,7 @@ async function execute(action: string, value?: string) {
     if (!printPreview) {
       const { PrintPreview } = await import('./print-preview');
       if (!current() || document.activeElement !== origin || document.querySelector('dialog[open]')) return;
-      printPreview = new PrintPreview(id => workspace.documents.find(doc => doc.id === id), media);
+      printPreview = new PrintPreview(id => workspace.documents.find(doc => doc.id === id), media, () => workspace.preferences.theme);
     }
     if (!current() || document.activeElement !== origin || document.querySelector('dialog[open]')) return;
     restoreFocus = editor.captureFocus();
@@ -936,12 +936,14 @@ async function execute(action: string, value?: string) {
     }, action === 'export-copybook' ? { selection } : undefined); return;
   }
   if (action === 'export-html' && doc) {
-    const workbuddy = workspace.preferences.theme === 'workbuddy';
+    const exportTheme = workspace.preferences.theme, exportCodeTheme = workspace.preferences.codeTheme;
+    const exportFontSize = workspace.preferences.fontSize;
+    const workbuddy = exportTheme === 'workbuddy', terracotta = exportTheme === 'terracotta';
     const theme = getComputedStyle(document.documentElement);
     const colors = ['bg', 'fg', 'border', 'surface', 'muted', 'ui-accent'].map(token => `--${token}:${theme.getPropertyValue(`--${token}`).trim()}`).join(';');
     const width = workspace.preferences.readingWidth ?? 900;
-    const body = await exportHTML(doc.content, { id: doc.id, media: url => media(doc.id, url), link, changed: () => {}, workbuddy: () => workbuddy, githubDark: () => workspace.preferences.codeTheme === 'github-dark' });
-    const extraStyle = workbuddy ? (await import('./workbuddy-export')).default : '';
+    const body = await exportHTML(doc.content, { id: doc.id, media: url => media(doc.id, url), link, changed: () => {}, theme: () => exportTheme, workbuddy: () => workbuddy, githubDark: () => exportCodeTheme === 'github-dark' });
+    const extraStyle = terracotta ? (await import('./terracotta-export')).default : workbuddy ? (await import('./workbuddy-export')).default : '';
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'"><title>${doc.title.replace(/[<>&"]/g, '')}</title><style>
       :root{${colors};background:var(--bg);color:var(--fg)}
       body{font:16px/1.65 'Segoe UI','霞鹜文楷','LXGW WenKai','Microsoft YaHei UI',sans-serif;margin:0 auto;padding-block:32px 64px}
@@ -953,7 +955,8 @@ async function execute(action: string, value?: string) {
       ${extraStyle}
       body{box-sizing:border-box;width:100%;max-width:${width}px;padding-inline:clamp(16px,5vw,42px);overflow-wrap:anywhere}
       table{width:100%;margin:12px 0;border-collapse:collapse}td,th{overflow-wrap:anywhere}li>input[type=checkbox]{accent-color:var(--ui-accent);margin-inline:0 .45em}
-    </style></head><body>${body}</body></html>`;
+      ${terracotta ? `body.terracotta-document{max-width:min(${width}px,944px);font-size:${exportFontSize}px}` : ''}
+    </style></head><body class="${terracotta ? 'terracotta-document' : ''}">${body}</body></html>`;
     return run(() => bridge.exportHtml(doc.id, html));
   }
   if (action === 'paste') { if (!document.activeElement?.closest('#editor-stage')) editor?.focus(); return run(() => bridge.paste()); }

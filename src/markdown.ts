@@ -38,16 +38,39 @@ export function walk(node: MarkdownNode, visitor: (node: MarkdownNode, parent?: 
   visitor(node, parent); for (const child of node.children ?? []) walk(child, visitor, node);
 }
 export function plainText(node: MarkdownNode): string { return node.value ?? (node.children ?? []).map(plainText).join(''); }
-function headingLabel(node: MarkdownNode): string {
+export function headingSmallPairs(node: MarkdownNode): Array<{ open: MarkdownNode; close: MarkdownNode }> {
+  if (node.type !== 'heading' || node.depth !== 2) return [];
+  const pairs: Array<{ open: MarkdownNode; close: MarkdownNode }> = [];
+  const visit = (parent: MarkdownNode) => {
+    const stack: Array<{ node: MarkdownNode; bare: boolean }> = [];
+    for (const child of parent.children ?? []) {
+      if (child.type === 'html') {
+        const value = child.value ?? '';
+        // Attribute-bearing tags form a boundary, but are never interpreted as
+        // a subtitle. Code/escaped tags are not HTML nodes in the first place.
+        if (/^<small(?:\s[^>]*)?>$/i.test(value)) stack.push({ node: child, bare: /^<small>$/i.test(value) });
+        else if (/^<\/small>$/i.test(value)) {
+          const open = stack.pop();
+          if (open?.bare) pairs.push({ open: open.node, close: child });
+        }
+      }
+      visit(child);
+    }
+  };
+  visit(node); return pairs;
+}
+function headingLabel(node: MarkdownNode, hidden = new Set<MarkdownNode>()): string {
+  if (hidden.has(node)) return '';
   if (node.type === 'text') return (node.value ?? '').replace(/==([^=\n]+)==/g, '$1');
   if (node.type === 'html' && /^<\/?mark>$/i.test(node.value ?? '')) return '';
-  return node.value ?? (node.children ?? []).map(headingLabel).join('');
+  return node.value ?? (node.children ?? []).map(child => headingLabel(child, hidden)).join('');
 }
 export function headings(source: string | MarkdownNode) {
   const result: Array<{ level: number; text: string; offset: number; slug: string }> = []; const used = new Map<string, number>();
   walk(typeof source === 'string' ? parseMarkdown(source) : source, node => {
     if (node.type !== 'heading') return;
-    const text = headingLabel(node); const base = text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+    const hidden = new Set(headingSmallPairs(node).flatMap(pair => [pair.open, pair.close]));
+    const text = headingLabel(node, hidden); const base = text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
     const count = used.get(base) ?? 0; used.set(base, count + 1);
     result.push({ level: node.depth!, text, offset: startOf(node), slug: base + (count ? `-${count}` : '') });
   }); return result;

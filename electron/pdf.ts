@@ -5,12 +5,35 @@ import { bundledCopybookFont, requirePrintFont } from './fonts';
 import { COPYBOOK_FONT } from '../shared/print';
 import { BUNDLED_COPYBOOK_FONTS } from '../shared/copybook-fonts';
 import { layoutCopybook } from './copybook-layout';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 
 interface PrintedPdf { bytes: Buffer; missingImages: number }
 interface CachedPdf extends PrintedPdf { id: string; documentId: string; title: string; path: string | null; options: PrintOptions }
 interface PrintJob { abort: AbortController; window?: BrowserWindow }
 interface Slot { epoch: number; tail: Promise<void>; value?: CachedPdf; job?: PrintJob }
 const cssString = (text: string) => '"' + text.replace(/["\\<\u0000-\u001f\u007f]/g, c => '\\' + (c.charCodeAt(0) || 0xfffd).toString(16) + ' ') + '"';
+const paperFonts = [
+  { family: 'Moye Noto Sans SC', basename: 'NotoSansSC-Variable', weight: '100 900', style: 'normal' },
+  { family: 'Moye Noto Serif SC', basename: 'NotoSerifSC-Variable', weight: '200 900', style: 'normal' },
+  { family: 'Moye Cascadia Mono', basename: 'CascadiaMono', weight: '200 700', style: 'normal' },
+  { family: 'Moye Cascadia Mono', basename: 'CascadiaMonoItalic', weight: '200 700', style: 'italic' },
+] as const;
+const paperFontData = new Map<string, Promise<string>>();
+function paperFontURL(basename: typeof paperFonts[number]['basename']) {
+  let pending = paperFontData.get(basename);
+  if (!pending) {
+    pending = (async () => {
+      const directory = path.resolve(__dirname, '../dist/assets');
+      const files = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
+      const filename = files.find(file => file.startsWith(basename + '-') && file.endsWith('.woff2'));
+      const file = filename ? path.join(directory, filename) : path.resolve(__dirname, '../assets/fonts', basename + '.woff2');
+      return `data:font/woff2;base64,${(await fs.readFile(file)).toString('base64')}`;
+    })().catch(error => { paperFontData.delete(basename); throw error; });
+    paperFontData.set(basename, pending);
+  }
+  return pending;
+}
 
 function stop(job?: PrintJob) {
   job?.abort.abort();
@@ -53,6 +76,7 @@ async function resolveImages(html: string, signal: AbortSignal) {
 async function print(html: string, title: string, options: PrintOptions, job: PrintJob, firstPage = false) {
   const signal = job.abort.signal;
   signal.throwIfAborted();
+  const terracotta = !options.copybook && /<body class="terracotta-document terracotta-print(?: |")/.test(html);
   const copybookFonts: Array<{ family: string; url: string }> = [];
   if (options.copybook) {
     requirePrintFont(options.copybook.font);
@@ -69,7 +93,8 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
   }
   // Margin boxes avoid Electron's separate header/footer renderer on each page.
   const number = firstPage ? 'counter(page)' : "counter(page) ' / ' counter(pages)";
-  const footerStyle = '<style id="moye-print-footer">@page{@bottom-left{content:' + cssString(title) + ';font:8pt "Microsoft YaHei","Segoe UI",sans-serif;color:#555;width:70%;white-space:nowrap}@bottom-right{content:' + number + ';font:8pt "Microsoft YaHei","Segoe UI",sans-serif;color:#555;text-align:right}}</style>';
+  const footerFont = terracotta ? '8pt "Moye Cascadia Mono","Moye Noto Sans SC",sans-serif' : '8pt "Microsoft YaHei","Segoe UI",sans-serif';
+  const footerStyle = '<style id="moye-print-footer">@page{@bottom-left{content:' + cssString(title) + ';font:' + footerFont + ';color:#555;width:70%;white-space:nowrap}@bottom-right{content:' + number + ';font:' + footerFont + ';color:#555;text-align:right}}</style>';
   html = html.replace(/<\/head>/i, footerStyle + '</head>');
   const geometry = printGeometry(options.layout), width = Math.round((geometry.widthMm - 2 * geometry.sideMm) * 96 / 25.4);
   const window = new BrowserWindow({ show: false, width, height: 1000, useContentSize: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, backgroundThrottling: false } });
@@ -84,6 +109,18 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
     try {
       await window.webContents.executeJavaScript(`(async () => { for (const item of ${JSON.stringify(copybookFonts)}) { const font = new FontFace(item.family, 'url(' + item.url + ')'); document.fonts.add(await font.load()); } })()`);
     } catch (error) { signal.throwIfAborted(); throw new Error('内置字体加载失败，无法生成字帖', { cause: error }); }
+    signal.throwIfAborted();
+  }
+  if (terracotta) {
+    try {
+      // Load complete CJK faces after navigation. Neither the HTML data URL nor
+      // the renderer IPC contains these large fonts, including first-page jobs.
+      for (const face of paperFonts) {
+        const url = await paperFontURL(face.basename);
+        signal.throwIfAborted();
+        await window.webContents.executeJavaScript(`(async () => { const face = ${JSON.stringify(face)}; const font = new FontFace(face.family, 'url(' + ${JSON.stringify(url)} + ')', { weight: face.weight, style: face.style }); document.fonts.add(await font.load()); })()`);
+      }
+    } catch (error) { signal.throwIfAborted(); throw new Error('纸页主题字体加载失败，请重试导出', { cause: error }); }
     signal.throwIfAborted();
   }
   const maxHeight = (geometry.heightMm - geometry.topMm - geometry.bottomMm) * 96 / 25.4;
@@ -113,7 +150,7 @@ async function print(html: string, title: string, options: PrintOptions, job: Pr
         missingImages++;
       }
       const context = document.createElement('canvas').getContext('2d');
-      context.font = '8pt "Microsoft YaHei","Segoe UI",sans-serif';
+      context.font = ${JSON.stringify(footerFont)};
       const title = ${JSON.stringify(title)};
       const parts = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(title), part => part.segment);
       let label = title;

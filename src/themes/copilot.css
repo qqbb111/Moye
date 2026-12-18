@@ -137,8 +137,3 @@
 :root[data-theme='copilot'] .md-rule hr { border-color: #31363b; }
 :root[data-theme='copilot'] .md-diagram { padding: 10px; border: 0; background: transparent; }
 :root[data-theme='copilot'] .md-diagram:not(:hover):not(:focus-within) .code-toolbar { display: none; }
-
-:root[data-theme='copilot'] .cm-scroller::-webkit-scrollbar { width: 6px; height: 6px; }
-:root[data-theme='copilot'] .cm-scroller::-webkit-scrollbar-track { background: transparent; }
-:root[data-theme='copilot'] .cm-scroller::-webkit-scrollbar-thumb { background: #79797966; border-radius: 3px; }
-:root[data-theme='copilot'] .cm-scroller::-webkit-scrollbar-thumb:hover { background: #797979aa; }

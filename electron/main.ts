@@ -10,7 +10,7 @@ import type { ActionResult, AppCommand, SaveMode, UpdateAction, WorkspaceUpdate 
 import type { DocumentReference } from '../shared/types';
 import { BUILTIN_CODE_THEMES, followingCodeTheme } from '../shared/code-theme';
 import { VscodeThemeSync } from './vscode-theme';
-import { APP_ID, APP_NAME, windowOpacity } from '../shared/branding';
+import { APP_ID, APP_NAME, isLightTheme, windowOpacity } from '../shared/branding';
 import { repairWindowsIntegration, repairWindowsShortcuts } from './windows-integration';
 import { PdfPreviews } from './pdf';
 import { listSystemFonts } from './fonts';
@@ -59,7 +59,7 @@ const updates = new PortableUpdates({ version: app.getVersion(), executable: pro
 const codeTheme = new VscodeThemeSync(() => publish());
 function workspaceChrome(id: string) {
   const theme = store.preferences.codeTheme ?? 'theme';
-  return { maximized: windows.get(id)?.isMaximized() ?? false, codeTheme: theme === 'theme' ? followingCodeTheme(store.preferences.theme === 'light') : theme === 'vscode' ? codeTheme.current : BUILTIN_CODE_THEMES[theme] };
+  return { maximized: windows.get(id)?.isMaximized() ?? false, codeTheme: theme === 'theme' ? followingCodeTheme(isLightTheme(store.preferences.theme)) : theme === 'vscode' ? codeTheme.current : BUILTIN_CODE_THEMES[theme] };
 }
 function rememberRevisions(id: string, view: Pick<WorkspaceUpdate, 'documents' | 'drafts'>) {
   deliveredRevisions.set(id, new Map([...view.documents, ...view.drafts].map(doc => [doc.id, doc.revision])));
@@ -135,7 +135,7 @@ function editorWindowOpacity() {
 }
 function createWindow(id: string = store.newWindow()) {
   const opacity = editorWindowOpacity();
-  const window = new BrowserWindow({ width: 1320, height: 880, minWidth: 640, minHeight: 420, frame: false, show: false, backgroundColor: store.preferences.theme === 'light' ? '#fbfaf7' : '#1f1f1f', title: APP_NAME, icon: appIconPath, autoHideMenuBar: true,
+  const window = new BrowserWindow({ width: 1320, height: 880, minWidth: 640, minHeight: 420, frame: false, show: false, backgroundColor: store.preferences.theme === 'terracotta' ? '#fdfdfd' : store.preferences.theme === 'light' ? '#fbfaf7' : '#1f1f1f', title: APP_NAME, icon: appIconPath, autoHideMenuBar: true,
     opacity: opacity < 1 ? opacity : undefined,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, spellcheck: false, backgroundThrottling: process.env.MOYE_TEST !== '1' } });
   windows.set(id, window);
