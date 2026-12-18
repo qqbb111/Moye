@@ -1279,6 +1279,13 @@ test('长代码块连续输入保留焦点和视口，不把后续文字写到�
         const marker = `int block_${index}_line_20 = 20;`, position = expected.indexOf('```cpp\nint block_' + index + '_line_0');
         await page.evaluate(position => { const view = (window as any).__editor.active().view; view.dispatch({ effects: view.constructor.scrollIntoView(position, { y: 'start' }) }); }, position);
         const block = current(page).locator(`.md-code[data-from="${position}"]`), field = block.locator('.code-content .cm-content');
+        // The outer scroll only exposes the block. Its nested editor virtualizes
+        // rows, and wrapped comments can leave line 21 outside the rendered range.
+        await field.evaluate(field => {
+          const view = (window as any).__editor.active().view;
+          const inner = view.constructor.findFromDOM(field);
+          inner.dispatch({ effects: view.constructor.scrollIntoView(inner.state.doc.line(21).from, { y: 'center' }) });
+        });
         await field.locator('.cm-line').filter({ hasText: marker }).click(); await page.keyboard.press('End');
         await field.evaluate(field => {
           const view = (window as any).__editor.active().view, inner = view.constructor.findFromDOM(field);
