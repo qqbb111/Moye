@@ -245,7 +245,10 @@ test('自动保存写回 UTF-8 文件并保留 BOM 和 CRLF，同时保存原文
     assert.equal(document.savedRevision, 1, document.error ?? '自动保存尚未完成');
     assert.equal(await fs.readFile(file, 'utf8'), '\uFEFF# 新标题\r\n\r\n自动保存正文\r\n');
     assert.equal(document.dirty, false);
-    assert.equal(await fs.readFile(path.join(store.directory, 'backups', `${id}.md`), 'utf8'), original);
+    const backupFolder = path.join(store.directory, 'backups');
+    const files = await fs.readdir(backupFolder);
+    assert.equal(files.length, 1);
+    assert.equal(await fs.readFile(path.join(backupFolder, files[0]), 'utf8'), original);
   } finally {
     store.dispose();
     await store.flush(false);

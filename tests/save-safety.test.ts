@@ -54,6 +54,23 @@ test('附件处理期间改写、删除或替换原文件均停止保存，另�
   assert.equal(await fs.readFile(file, 'utf8'), '编辑稿');
 });
 
+test('同一路径仅保留最近三次打开前的原件，不清理旧版备份或其他文件', async t => {
+  const { dir, store, win } = await fixture(t);
+  store.setPreferences({ autoSave: false });
+  const backups = path.join(store.directory, 'backups'), file = path.join(dir, '历史.md');
+  await fs.writeFile(path.join(backups, 'legacy.md'), '旧版文件');
+  await fs.writeFile(file, '第0次');
+  for (let n = 1; n <= 5; n++) {
+    const { id } = await store.openFile(win, file);
+    store.update(win, id, '过渡稿', 1); await store.save(id);
+    store.update(win, id, '第' + n + '次', 2); await store.save(id);
+    await store.closeDocument(win, id);
+  }
+  const filenames = (await fs.readdir(backups)).sort();
+  assert.deepEqual(await Promise.all(filenames.map(file => fs.readFile(path.join(backups, file), 'utf8'))),
+    ['第4次', '第3次', '第2次', '旧版文件']);
+});
+
 test('连续输入即使没有停顿也会写恢复记录，关闭文件自动保存时不改原件', async t => {
   const { dir, store, win } = await fixture(t, { autoSave: 40, recovery: 500, maxRecovery: 125 });
   store.setPreferences({ autoSave: false });

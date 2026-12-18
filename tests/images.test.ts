@@ -110,7 +110,11 @@ test('旧版 Base64 草稿恢复时转换为附件，保留代码块中的图片
 test('保存整理默认关闭，开启后遵循相同规则并保留代码和原文件备份', async () => {
   const { directory, store, window } = await setup();
   try { const raw = '中文API与10GB。\n\n```cpp\n// 中文API\n```\n'; const file = path.join(directory, '排版.md'); const id = store.newDocument(window, raw); await store.save(id, file); assert.equal(await fs.readFile(file, 'utf8'), raw);
-    store.setPreferences({ formatOnSave: true }); await store.save(id); const source = await fs.readFile(file, 'utf8'); assert.ok(source.startsWith('中文 API 与 10 GB。')); assert.ok(source.includes('// 中文API')); assert.equal(store.documents.get(id)!.content, source); assert.equal(store.documents.get(id)!.dirty, false); assert.equal(await fs.readFile(path.join(store.directory, 'backups', `${id}.md`), 'utf8'), raw);
+    store.setPreferences({ formatOnSave: true }); await store.save(id); const source = await fs.readFile(file, 'utf8'); assert.ok(source.startsWith('中文 API 与 10 GB。')); assert.ok(source.includes('// 中文API')); assert.equal(store.documents.get(id)!.content, source); assert.equal(store.documents.get(id)!.dirty, false);
+    const backupFolder = path.join(store.directory, 'backups');
+    const files = await fs.readdir(backupFolder);
+    assert.equal(files.length, 1);
+    assert.equal(await fs.readFile(path.join(backupFolder, files[0]), 'utf8'), raw);
   } finally { store.dispose(); }
 });
 test('写盘期间继续输入，不会被旧快照的整理结果覆盖', async () => {

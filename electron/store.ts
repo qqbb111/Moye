@@ -146,6 +146,7 @@ export class DocumentStore {
   private queuedSnapshot?: Promise<void>;
   private autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private writes = new Map<string, Promise<unknown>>();
+  private backedUp = new WeakMap<DocumentRecord, string>();
   private persistence: Promise<unknown> = Promise.resolve();
   private readonly damagedRecoveryFiles = new Set<string>();
   private counter = 0;
@@ -287,9 +288,9 @@ export class DocumentStore {
         try {
           const disk = await diskVersion(target);
           if (samePath && !overwrite && (!disk || disk.digest !== document.diskHash)) throw new FileConflictError();
-          if (samePath && disk) {
-            const backup = path.join(this.directory, 'backups', `${id}.md`);
-            try { await fs.writeFile(backup, disk.bytes, { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+          if (disk && (overwrite || this.backedUp.get(document) !== pathKey(target))) {
+            await this.backupOriginal(target, disk.bytes);
+            this.backedUp.set(document, pathKey(target));
           }
           const missingImages = new Set<string>();
           let content = await this.images.materialize(original, target, document.path, missingImages);
@@ -427,6 +428,19 @@ export class DocumentStore {
   }
   private publicDocument(document: DocumentRecord): DocumentView {
     const { savedContent, diskHash, eol, bom, ...view } = document; return { ...view };
+  }
+  // Keep three pre-edit versions per path. A legacy UUID has no reliable
+  // association with a path, so it must never be a rotation candidate.
+  private async backupOriginal(file: string, bytes: Buffer) {
+    const key = hash(Buffer.from(pathKey(file)));
+    const slot = (index: number) => path.join(this.directory, 'backups', `${key}.${index}.md`);
+    const latest = await fs.readFile(slot(0)).catch(error => { if (!missing(error)) throw error; });
+    if (latest?.equals(bytes)) return;
+    if (latest) {
+      await fs.rename(slot(1), slot(2)).catch(error => { if (!missing(error)) throw error; });
+      await atomicWrite(slot(1), latest);
+    }
+    await atomicWrite(slot(0), bytes);
   }
   private snapshot(): Snapshot { return { version: 1, documents: [...this.documents.values()].map(doc => ({ ...doc })), windows: [...this.windows.values()].map(window => ({ ...window, documentIds: [...window.documentIds] })), preferences: { ...this.preferences }, recent: [...this.recent] }; }
   private async preserveDamagedRecoveryFiles() {
