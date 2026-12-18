@@ -10,7 +10,7 @@ export interface MarkdownNode {
   checked?: boolean | null; ordered?: boolean; start?: number; align?: Array<string | null>; header?: boolean;
   identifier?: string; children?: MarkdownNode[]; arrow?: Arrow;
   destination?: { from: number; to: number };
-  position?: { start: { offset: number; line: number }; end: { offset: number; line: number } };
+  position?: { start: { offset: number; line: number; column?: number }; end: { offset: number; line: number; column?: number } };
 }
 // Capture the parser's exact destination, including escapes, but not <>, alt
 // text or title. Keep the standard destination string decoder on token exit.
@@ -62,6 +62,39 @@ export function parseMarkdown(source: string): MarkdownNode {
     }
   }
   return ast;
+}
+// Reparse one isolated line only when its block boundaries cannot change.
+// References can point in either direction, so always reparse those documents.
+export function editParagraph(tree: MarkdownNode, source: string, from: number, oldEnd: number, newEnd: number): MarkdownNode | undefined {
+  const nodes = tree.children;
+  if (!nodes || !tree.position || source.includes('[') || source.includes('\r')) return;
+  const index = nodes.findIndex(node => endOf(node) >= from);
+  const node = nodes[index], pos = node?.position;
+  if (node?.type !== 'paragraph' || !pos || pos.start.column !== 1 || pos.start.line !== pos.end.line ||
+      pos.start.offset >= from || oldEnd > pos.end.offset) return;
+  const delta = newEnd - oldEnd, start = pos.start.offset, end = pos.end.offset + delta;
+  if ((start && source.slice(start - 2, start) !== '\n\n') ||
+      (end !== source.length && source.slice(end, end + 2) !== '\n\n')) return;
+  const line = source.slice(start, end);
+  if (!/^\p{L}/u.test(line) || /[\n\r]/.test(line)) return;
+  const fragment = parseMarkdown(line).children;
+  if (fragment?.length !== 1 || fragment[0].type !== 'paragraph' || endOf(fragment[0]) !== line.length) return;
+  const shift = (item: MarkdownNode, offset: number, lines: number): MarkdownNode => {
+    const moved = { ...item };
+    const p = item.position;
+    if (p) moved.position = {
+      start: { ...p.start, offset: p.start.offset + offset, line: p.start.line + lines },
+      end: { ...p.end, offset: p.end.offset + offset, line: p.end.line + lines },
+    };
+    if (item.children) moved.children = item.children.map(child => shift(child, offset, lines));
+    return moved;
+  };
+  const children = nodes.slice();
+  children[index] = shift(fragment[0], start, pos.start.line - 1);
+  if (delta) for (let i = index + 1; i < children.length; i++) children[i] = shift(children[i], delta, 0);
+  const last = { ...tree.position.end, offset: source.length };
+  if (last.line === pos.end.line && last.column !== undefined) last.column += delta;
+  return { ...tree, children, position: { start: tree.position.start, end: last } };
 }
 export function walk(node: MarkdownNode, visitor: (node: MarkdownNode, parent?: MarkdownNode) => void, parent?: MarkdownNode) {
   visitor(node, parent); for (const child of node.children ?? []) walk(child, visitor, node);

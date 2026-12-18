@@ -8,7 +8,7 @@ import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, getIndentUn
 import { search, searchKeymap, openSearchPanel } from '@codemirror/search';
 import katex from 'katex';
 import DOMPurify from 'dompurify';
-import { parseMarkdown, walk, startOf, endOf, plainText, headings, tableRows, serializeTable, type MarkdownNode } from './markdown';
+import { parseMarkdown, editParagraph, walk, startOf, endOf, plainText, headings, tableRows, serializeTable, type MarkdownNode } from './markdown';
 import { vscodeHighlightStyle } from './code-highlighting';
 import { attachGithubHighlighting, githubTokens, tokenizeGithub } from './github-highlighting';
 import { copyIcon, checkIcon } from './code-icons';
@@ -1002,7 +1002,18 @@ export class MarkdownEditor {
     const preview = StateField.define<{ ast: MarkdownNode; decorations: DecorationSet; sectionTitles: DecorationSet }>({
       create(state) { const ast = parseMarkdown(state.doc.toString()); return { ast, decorations: previewDecorations(state, ast, host), sectionTitles: sectionTitleDecorations(state, ast) }; },
       update(value, transaction) { if (transaction.state.field(compositionField)) return { ast: value.ast, decorations: value.decorations.map(transaction.changes), sectionTitles: value.sectionTitles.map(transaction.changes) };
-        const ast = transaction.docChanged || transaction.startState.field(compositionField) ? parseMarkdown(transaction.state.doc.toString()) : value.ast;
+        const composed = transaction.startState.field(compositionField);
+        let ast = value.ast;
+        if (transaction.docChanged || composed) {
+          const source = transaction.newDoc.toString();
+          let ranges = 0, partial: MarkdownNode | undefined;
+          if (!composed && transaction.newDoc.lines === transaction.startState.doc.lines) {
+            transaction.changes.iterChangedRanges((from, to, _, newEnd) => {
+              if (++ranges === 1) partial = editParagraph(value.ast, source, from, to, newEnd);
+            });
+          }
+          ast = ranges === 1 && partial ? partial : parseMarkdown(source);
+        }
         if (transaction.docChanged || transaction.selection || transaction.effects.length) {
           // Keep measured block heights through edits. Falling back to one text line can
           // move the virtual viewport away from a focused, multi-screen code editor.
