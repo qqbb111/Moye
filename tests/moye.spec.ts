@@ -288,7 +288,7 @@ test('设置下拉使用主题选中态，支持键盘选择和退出', async ()
     await expect(opened).toBeVisible();
     await expect(theme.locator('option:checked')).toHaveCSS('background-color', 'rgb(220, 233, 224)');
     await page.keyboard.press('ArrowDown');
-    await expect(theme.locator('option:focus-visible')).toHaveText('夜间');
+    await expect(theme.locator('option:focus-visible')).toHaveText('陶土 · 纸页');
     await page.keyboard.press('Escape');
     await expect(opened).toHaveCount(0);
     await expect(page.locator('#preferences')).toBeVisible();
@@ -297,6 +297,12 @@ test('设置下拉使用主题选中态，支持键盘选择和退出', async ()
     await page.keyboard.press('Space');
     await expect(opened).toBeVisible();
     await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(theme).toHaveValue('terracotta');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'terracotta');
+    await theme.click();
+    await page.keyboard.press('ArrowDown');
+    await expect(theme.locator('option:focus-visible')).toHaveText('夜间');
     await page.keyboard.press('Enter');
     await expect(theme).toHaveValue('dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -863,6 +869,49 @@ test('PDF 保存结果只更新原预览，旧成功、取消、错误和异常�
       await page.locator('#print-close').click(); await expect(page.locator('#print-preview')).toBeHidden();
     }
   } finally { await application.close(); }
+});
+
+test('文本文件启动直接打开正文', async () => {
+  const file = path.join(await testDirectory(), '打开文字.TXT');
+  await fs.writeFile(file, '从资源管理器启动');
+  const { page } = await launch(undefined, {}, false, [file]);
+  await expect.poll(() => content(page)).toBe('从资源管理器启动');
+});
+
+test('引用式图片和链接在预览、独立 HTML 和打印 PDF 中完整可用', async ({}, info) => {
+  const folder = await testDirectory(), file = path.join(folder, '附件.md');
+  for (const name of ['一.png', '二.png']) await fs.copyFile(path.join(root, 'assets/moye.png'), path.join(folder, name));
+  await fs.writeFile(file, '# 附件\n\n![内联](一.png)\n\n![引用][photo]\n\n[链接][site]\n\n![丢失][bad]\n\n[photo]: 二.png\n[site]: https://example.org/\n[bad]: missing.png');
+  const { page, application } = await launch(undefined, {}, false, [file]);
+  await expect.poll(() => current(page).locator('img[alt="引用"]').evaluateAll(elements => (elements[0] as HTMLImageElement)?.naturalWidth)).toBeGreaterThan(0);
+  await expect(current(page).locator('.md-link')).toContainText('链接');
+  await page.screenshot({ path: info.outputPath('references.png') });
+  const html = path.join(folder, '导出.html');
+  await chooseSave(application, html); await execute(page, 'export-html');
+  await expect.poll(() => fs.readFile(html, 'utf8').catch(() => '')).toContain('缺少图片 丢失');
+  const output = await fs.readFile(html, 'utf8');
+  expect(output.match(/<img [^>]*src="data:image\/png/g)).toHaveLength(2);
+  expect(output).toContain('href="https://example.org/"');
+  expect(output).not.toContain('moye-media:');
+  await execute(page, 'export-pdf');
+  await expect(page.locator('#print-save')).toBeEnabled({ timeout: 30000 });
+  await expect(page.locator('#print-status')).toContainText('1 张图片');
+  const pdf = path.join(folder, '导出.pdf');
+  await chooseSave(application, pdf); await page.locator('#print-save').click();
+  await expect(page.locator('#print-preview')).not.toBeVisible();
+  const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(await fs.readFile(pdf)), useSystemFonts: true });
+  try {
+    const printed = await task.promise;
+    let images = 0; const links: string[] = [];
+    for (let number = 1; number <= printed.numPages; number++) {
+      const sheet = await printed.getPage(number);
+      images += (await sheet.getOperatorList()).fnArray.filter(op => op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject).length;
+      for (const link of await sheet.getAnnotations()) if (link.url) links.push(link.url);
+    }
+    expect(images).toBe(2);
+    expect(links).toContain('https://example.org/');
+  } finally { await task.destroy(); }
 });
 
 test('打印缺图的文档时保留占位和正文，并能保存预览文件', async () => {
@@ -2842,6 +2891,54 @@ test('中文整理快捷键可局部操作和单步撤销，保存整理为可�
   } finally { await application.close(); }
 });
 
+test('图片写入期间用标签或快捷键关闭会等原标签，失败时保留原稿', async () => {
+  const { application, page, profile } = await launch();
+  const png = [...await fs.readFile(path.join(root, 'assets/moye.png'))];
+  await application.evaluate(() => {
+    const api = (globalThis as any).__moyeTest, put = api.store.images.put.bind(api.store.images);
+    api.store.images.put = async (...args: any[]) => {
+      const proceed = await new Promise(resolve => {
+        const timer = setTimeout(() => resolve(false), 12000);
+        api.finish = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+      });
+      if (!proceed) throw new Error('模拟图片写入失败');
+      return put(...args);
+    };
+  });
+  for (const mode of ['button', 'keyboard', 'failure']) {
+    if (mode === 'button') {
+      await execute(page, 'new'); await expect(page.locator('.tab-close')).toHaveCount(2);
+      await setContent(page, '另一个标签');
+      await page.locator('.tab-label').first().click();
+    }
+    await ensureDocument(page); await setContent(page, '原文' + mode);
+    const editor = current(page).locator('.markdown-editor > .cm-scroller > .cm-content').first();
+    await editor.focus();
+    await editor.evaluate((el, bytes) => {
+      const data = new DataTransfer(); data.items.add(new File([new Uint8Array(bytes)], '配图.png', { type: 'image/png' }));
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    await expect.poll(() => application.evaluate(() => !!(globalThis as any).__moyeTest.finish)).toBe(true);
+    if (mode === 'keyboard') await page.keyboard.press('Control+w');
+    else await page.locator('.tab-close').first().click();
+    if (mode === 'button') await page.locator('.tab-label').last().click();
+    await application.evaluate((_, ok) => {
+      const api = (globalThis as any).__moyeTest; api.finish(ok); delete api.finish;
+    }, mode !== 'failure');
+    if (mode === 'failure') {
+      await expect(page.locator('#toast')).toContainText('模拟图片写入失败');
+      expect(await content(page)).toBe('原文failure');
+    } else {
+      await expect(page.locator('.tab-close')).toHaveCount(mode === 'button' ? 1 : 0);
+      if (mode === 'button') expect(await content(page)).toBe('另一个标签');
+      await expect.poll(async () => {
+        const data = JSON.parse(await fs.readFile(path.join(profile, 'recovery/workspace.json'), 'utf8'));
+        return data.documents.find((doc: { content: string }) => doc.content.includes('原文' + mode))?.content;
+      }).toContain('moye-media://draft/');
+    }
+  }
+});
+
 test('粘贴图片不会混入编码文本，草稿和保存后的附件均能恢复', async () => {
   let app = await launch(); const bytes = await fs.readFile(path.join(root, 'assets/moye.png'));
   try {
@@ -3314,7 +3411,6 @@ test('陶土纸页离线字体、标题编辑与独立 HTML 保留混排和原�
     await fs.writeFile(info.outputPath('actual-fonts.json'), JSON.stringify(actualFonts, null, 2));
     await page.mouse.move(5, 5);
     await page.screenshot({ path: info.outputPath('terracotta-desktop.png') });
-    await page.screenshot({ path: path.join(root, 'docs/terracotta.png') });
 
     // Click a real Chinese glyph and compose text inside the decorated title.
     const insertion = source.indexOf('阅读与留白') + 2;

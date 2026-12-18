@@ -1,7 +1,7 @@
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { parseMarkdown, walk, startOf, endOf } from '../src/markdown';
+import { parseMarkdown, walk } from '../src/markdown';
 import { applyEdits, type TextEdit } from '../shared/markdown-tools';
 import { draftImageName } from '../shared/media-url';
 
@@ -99,14 +99,18 @@ export class ImageAttachments {
     try { return await storedImage(await privateDirectory(this.directory, false), name); }
     catch { return null; }
   }
-  async materialize(source: string, target?: string, previousFile?: string | null) {
-    const edits: TextEdit[] = []; const images: Array<{ from: number; to: number; url: string }> = [];
-    const ast = parseMarkdown(source); const referenced = new Set<string>();
-    walk(ast, node => { if (node.type === 'imageReference') referenced.add(node.identifier!); });
-    walk(ast, node => { if (node.type === 'image' || (node.type === 'definition' && referenced.has(node.identifier!))) { if (node.url) images.push({ from: startOf(node), to: endOf(node), url: node.url }); } });
-    for (const image of images) {
+  async materialize(source: string, target?: string, previousFile?: string | null, missingImages?: Set<string>) {
+    if (!source.includes('![')) return source;
+    const edits: TextEdit[] = [];
+    // Multiple references can share one definition. Replace that range exactly once.
+    const images = new Map<number, { from: number; to: number; url: string }>();
+    walk(parseMarkdown(source), node => {
+      if (node.type === 'image' && node.url && node.destination) images.set(node.destination.from, { ...node.destination, url: node.url });
+    });
+    for (const image of images.values()) {
       const embedded = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon);base64,([A-Za-z0-9+/]*={0,2})$/i.exec(image.url);
       const cached = await this.readDraft(image.url);
+      if (!cached && draftImageName(image.url)) throw new Error('草稿图片缺失或已损坏，请恢复附件或重新插入图片。');
       let attachment = cached && { url: image.url, bytes: cached.bytes };
       if (embedded) {
         const bytes = Buffer.from(embedded[2], 'base64');
@@ -119,6 +123,7 @@ export class ImageAttachments {
         try { relative = decodeURIComponent(relative); } catch { /* A literal percent sign can be part of a filename. */ }
         const local = await readDocumentImage(previousFile, relative, source);
         if (local) attachment = { url: await this.put(local.bytes, path.basename(local.file)), bytes: local.bytes };
+        else missingImages?.add(relative);
       }
       if (!attachment) continue;
       let url = attachment.url;
@@ -129,8 +134,7 @@ export class ImageAttachments {
         await writeImage(directory, filename, attachment.bytes, this.write);
         url = portablePath(path.join(name, filename));
       }
-      const raw = source.slice(image.from, image.to); const offset = raw.indexOf(image.url);
-      if (offset >= 0 && url !== image.url) edits.push({ from: image.from + offset, to: image.from + offset + image.url.length, insert: url });
+      if (url !== image.url) edits.push({ from: image.from, to: image.to, insert: url });
     }
     return applyEdits(source, edits);
   }

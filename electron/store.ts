@@ -33,7 +33,7 @@ export class FileConflictError extends Error { constructor(message = '文件已�
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export const pathKey = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-const documentExtension = /\.(?:md|markdown|mdown|mkd|txt)$/i;
+export const documentExtension = /\.(?:md|markdown|mdown|mkd|txt)$/i;
 function validDocumentName(input: string) {
   if (typeof input !== 'string') throw new Error('请输入有效的文件名');
   const name = input.trim();
@@ -291,7 +291,8 @@ export class DocumentStore {
             const backup = path.join(this.directory, 'backups', `${id}.md`);
             try { await fs.writeFile(backup, disk.bytes, { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
           }
-          let content = await this.images.materialize(original, target, document.path);
+          const missingImages = new Set<string>();
+          let content = await this.images.materialize(original, target, document.path, missingImages);
           if (this.preferences.formatOnSave) content = applyEdits(content, tidyChineseMarkdown(content));
           const output = Buffer.from((document.bom ? '\uFEFF' : '') + content.replace(/\r\n/g, '\n').replace(/\n/g, document.eol), 'utf8');
           await atomicWrite(target, output, { expected: disk, sameDocument: samePath });
@@ -301,6 +302,7 @@ export class DocumentStore {
           document.dirty = document.content !== content; document.status = document.dirty ? 'draft' : 'saved'; document.error = null;
           if (document.dirty && this.preferences.autoSave && this.owner(id) && !this.autoTimers.has(id)) this.autoTimers.set(id, setTimeout(() => { this.autoTimers.delete(id); void this.save(id).catch(() => {}); }, this.delays.autoSave));
           this.touchRecent(target); this.changed();
+          this.reportMissingImages(missingImages);
         } catch (error) {
           document.status = error instanceof FileConflictError ? 'conflict' : 'error';
           document.error = error instanceof FileConflictError ? error.message : `保存失败：${(error as Error).message}`;
@@ -348,12 +350,17 @@ export class DocumentStore {
       if (this.findByPath(target)) throw new Error('这个文件已在其他标签页打开，请选择不同的保存位置。');
       const expected = await diskVersion(target);
       const { content, eol, bom } = decode(await fs.readFile(file));
-      const materialized = await this.images.materialize(content, target, file);
+      const missingImages = new Set<string>();
+      const materialized = await this.images.materialize(content, target, file, missingImages);
       const output = (bom ? '\uFEFF' : '') + materialized.replace(/\n/g, eol);
       await atomicWrite(target, output, { expected, sameDocument: false });
+      this.reportMissingImages(missingImages);
       this.touchRecent(target);
       this.changed();
     });
+  }
+  private reportMissingImages(images: Set<string>) {
+    if (images.size) this.onError(`文档已另存，${images.size} 张图片未能复制，已保留原地址。请检查 ${[...images].slice(0, 3).join('、')}${images.size > 3 ? ' 等图片' : ''}`);
   }
   async organizeImages(windowId: string, id: string) {
     const document = this.requireDocument(windowId, id); const original = document.content; const revision = document.revision;

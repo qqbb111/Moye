@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { watch, type FSWatcher } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { DocumentStore, FileConflictError, atomicWrite } from './store';
+import { DocumentStore, FileConflictError, atomicWrite, documentExtension } from './store';
 import { readDocumentImage } from './images';
 import type { ActionResult, AppCommand, SaveMode, UpdateAction, WorkspaceUpdate } from '../shared/types';
 import type { DocumentReference } from '../shared/types';
@@ -173,7 +173,7 @@ function createWindow(id: string = store.newWindow()) {
   return window;
 }
 async function openFile(windowId: string, file: string) {
-  if (!/\.(md|markdown|mdown|mkd|txt)$/i.test(file)) throw new Error('请选择 Markdown 或文本文件');
+  if (!documentExtension.test(file)) throw new Error('请选择 Markdown 或文本文件');
   const previousId = store.windows.get(windowId)?.activeId; const previous = previousId ? store.documents.get(previousId) : undefined;
   const result = await store.openFile(windowId, file);
   if (previous && !previous.path && !previous.content && result.windowId === windowId && result.id !== previous.id) void store.closeDocument(windowId, previous.id).catch(() => { /* Persistence reports its own failure. */ });
@@ -235,7 +235,7 @@ function registerIpc() {
   };
   handle('pdf:save', async (owner, previewId: string, fonts) => {
     const pdf = pdfPreviews.get(owner, previewId); requireOwned(owner, pdf.documentId);
-    const result = await dialog.showSaveDialog(windows.get(owner)!, { title: pdf.options.copybook ? '保存字帖 PDF' : '保存打印 PDF', defaultPath: (pdf.path ?? pdf.title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') + (pdf.options.copybook ? '-字帖.pdf' : '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    const result = await dialog.showSaveDialog(windows.get(owner)!, { title: pdf.options.copybook ? '保存字帖 PDF' : '保存打印 PDF', defaultPath: (pdf.path ?? pdf.title).replace(documentExtension, '') + (pdf.options.copybook ? '-字帖.pdf' : '.pdf'), filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (result.canceled || !result.filePath) throw new Error('canceled');
     // A replacement request while the save dialog was open invalidates this job.
     pdfPreviews.get(owner, previewId); requireOwned(owner, pdf.documentId); await atomicWrite(result.filePath, pdf.bytes);
@@ -256,7 +256,7 @@ function registerIpc() {
   handle('document:recent', async (windowId, file: string) => { if (!store.recent.includes(file)) throw new Error('找不到这个最近使用的文件'); await openFile(windowId, file); });
   const saveAs = async (windowId: string, filename: string) => {
     const result = await dialog.showSaveDialog(windows.get(windowId)!, {
-      title: '另存为', defaultPath: /\.(md|markdown|mdown|mkd|txt)$/i.test(filename) ? filename : filename + '.md',
+      title: '另存为', defaultPath: documentExtension.test(filename) ? filename : filename + '.md',
       filters: [{ name: 'Markdown 文档', extensions: ['md', 'markdown', 'mdown', 'mkd'] }, { name: '文本文件', extensions: ['txt'] }],
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     });
@@ -298,7 +298,7 @@ function registerIpc() {
   handle('code-theme:refresh', async () => { await codeTheme.refresh(true); publish(); });
   const folderEntries = async (directory: string) => {
     const entries = await fs.readdir(directory, { withFileTypes: true });
-    return entries.filter(entry => !entry.isSymbolicLink() && !entry.name.startsWith('.') && (entry.isDirectory() || /\.(md|markdown|mdown|mkd|txt)$/i.test(entry.name))).sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name, 'zh-CN')).map(entry => ({ name: entry.name, path: path.join(directory, entry.name), directory: entry.isDirectory() }));
+    return entries.filter(entry => !entry.isSymbolicLink() && !entry.name.startsWith('.') && (entry.isDirectory() || documentExtension.test(entry.name))).sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name, 'zh-CN')).map(entry => ({ name: entry.name, path: path.join(directory, entry.name), directory: entry.isDirectory() }));
   };
   const checkFolder = async (id: string, candidate: string) => {
     const root = folders.get(id); if (!root || typeof candidate !== 'string') throw new Error('请先选择文件夹');
@@ -308,7 +308,7 @@ function registerIpc() {
   };
   const checkFolderFile = async (id: string, file: string) => {
     const real = await checkFolder(id, file);
-    if (!/\.(md|markdown|mdown|mkd|txt)$/i.test(real) || !(await fs.lstat(file)).isFile()) throw new Error('请选择 Markdown 或文本文件');
+    if (!documentExtension.test(real) || !(await fs.lstat(file)).isFile()) throw new Error('请选择 Markdown 或文本文件');
     return real;
   };
   const beginFolderNavigation = (id: string) => {
@@ -380,14 +380,30 @@ function registerIpc() {
   });
   handle('document:export-html', async (id, docId: string, html: string) => {
     requireOwned(id, docId); if (typeof html !== 'string' || html.length > 30 * 1024 * 1024) throw new Error('无法导出此文档');
-    const doc = store.documents.get(docId)!; const result = await dialog.showSaveDialog(windows.get(id)!, { title: '导出 HTML', defaultPath: (doc.path ?? doc.title).replace(/\.(md|markdown|mdown|mkd|txt)$/i, '') + '.html', filters: [{ name: 'HTML', extensions: ['html'] }] });
+    const doc = store.documents.get(docId)!; const result = await dialog.showSaveDialog(windows.get(id)!, { title: '导出 HTML', defaultPath: (doc.path ?? doc.title).replace(documentExtension, '') + '.html', filters: [{ name: 'HTML', extensions: ['html'] }] });
     if (result.canceled || !result.filePath) throw new Error('canceled');
-    for (const match of [...html.matchAll(/src="(moye-media:[^"]+)"/g)]) {
-      const response = await net.fetch(match[1].replaceAll('&amp;', '&')); if (!response.ok) continue;
-      const bytes = Buffer.from(await response.arrayBuffer()); const mime = response.headers.get('content-type') ?? 'image/png';
-      html = html.replace(match[1], `data:${mime};base64,${bytes.toString('base64')}`);
+    const parts: string[] = [];
+    let cursor = 0, missing = 0;
+    for (const match of html.matchAll(/<img\b(?:[^"'>]|"[^"]*"|'[^']*')*>/gi)) {
+      const src = /\ssrc="(moye-media:[^"]+)"/i.exec(match[0]);
+      if (!src) continue;
+      parts.push(html.slice(cursor, match.index));
+      cursor = match.index + match[0].length;
+      const response = await net.fetch(src[1].replaceAll('&amp;', '&')).catch(() => null);
+      if (!response?.ok) {
+        missing++;
+        const alt = /\salt="([^"]*)"/i.exec(match[0])?.[1].replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        parts.push(`<span class="missing-image">[${alt ? '缺少图片 ' + alt : '图片缺失'}]</span>`);
+        continue;
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const mime = response.headers.get('content-type') ?? 'image/png';
+      parts.push(match[0].replace(src[0], ` src="data:${mime};base64,${bytes.toString('base64')}"`));
     }
-    await atomicWrite(result.filePath, html);
+    parts.push(html.slice(cursor));
+    await atomicWrite(result.filePath, parts.join(''));
+    const owner = windows.get(id);
+    if (missing && owner) notify(owner, `HTML 已导出，${missing} 张图片无法读取，已在文中标注。`);
   });
   handle('link:open', async (_windowId, url: string) => { const parsed = new URL(url); if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol)) throw new Error('暂不支持打开这类链接'); await shell.openExternal(parsed.href); });
   ipcMain.on('document:update', (event, payload) => { try { const id = windowIdOf(event); if (!payload || typeof payload.content !== 'string') return; store.update(id, payload.id, payload.content, payload.revision, true); } catch (error) { console.error('Update rejected:', (error as Error).message); } });
@@ -435,14 +451,14 @@ async function registerProtocols() {
     } catch { return missing(); }
   });
 }
-const initialFiles = process.argv.filter(arg => /\.(md|markdown|mdown|mkd)$/i.test(arg)).map(file => path.resolve(file));
+const initialFiles = process.argv.filter(arg => documentExtension.test(arg)).map(file => path.resolve(file));
 let launchReady = false;
 const queuedLaunches: Array<{ argv: string[]; cwd: string }> = [];
 function handleLaunch(argv: string[], cwd: string) {
   if (!launchReady) { queuedLaunches.push({ argv, cwd }); return; }
   if (argv.includes('--quit-for-update')) { app.quit(); return; }
   if (quitting || quitInProgress) return;
-  const files = argv.filter(arg => /\.(md|markdown|mdown|mkd)$/i.test(arg));
+  const files = argv.filter(arg => documentExtension.test(arg));
   let target = lastActiveWindowId && windows.has(lastActiveWindowId) ? lastActiveWindowId : [...windows.keys()][0];
   if (argv.includes('--new-window') || !target) { newBlankWindow(); target = [...windows.keys()].at(-1)!; }
   if (files.length) { for (const file of files) void openFile(target, path.resolve(cwd, file)).catch(error => { const window = windows.get(target); if (window) notify(window, error.message); }); }

@@ -51,6 +51,56 @@ test('草稿图片独立存储，保存后写出相对附件，另存为仍可�
     const copied = /!\[图片\]\(([^)]+)\)/.exec(await fs.readFile(second, 'utf8'))![1]; assert.deepEqual(await fs.readFile(path.resolve(other, decodeURIComponent(copied))), png);
   } finally { store.dispose(); }
 });
+test('另存按语法位置改写地址，保留同名说明、题注、转义字符和共用的引用定义', async () => {
+  const { directory, store, window } = await setup();
+  try {
+    const target = path.join(directory, '新目录');
+    await fs.mkdir(target);
+    for (const name of ['图.png', '图 2.png', '图(3).png']) await fs.writeFile(path.join(directory, name), png);
+    const source = [
+      '![图.png](图.png "图.png")',
+      '![图 2.png][a] 与 ![重复][A]',
+      '[a]: <图 2.png> "图 2.png"',
+      '![第三张](图\\(3\\).png)',
+      '![缺图](缺失.png)',
+    ].join('\n\n');
+    const original = path.join(directory, '原件.md');
+    await fs.writeFile(original, source);
+    const { id } = await store.openFile(window, original);
+    const output = path.join(target, '新 文档.md');
+    let warning = '';
+    store.onError = message => { warning = message; };
+    await store.save(id, output);
+    const [name] = await fs.readdir(path.join(target, '新 文档.assets'));
+    const url = '新%20文档.assets/' + name;
+    assert.equal(await fs.readFile(output, 'utf8'), [
+      `![图.png](${url} "图.png")`, '![图 2.png][a] 与 ![重复][A]',
+      `[a]: <${url}> "图 2.png"`, `![第三张](${url})`, '![缺图](缺失.png)',
+    ].join('\n\n'));
+    assert.match(warning, /缺失\.png/);
+    assert.equal(await fs.readFile(original, 'utf8'), source);
+  } finally { store.dispose(); }
+});
+test('草稿图片丢失时停止写盘，保留草稿和原件，恢复附件后可重试', async () => {
+  const { directory, store, window } = await setup();
+  try {
+    const file = path.join(directory, '笔记.md');
+    await fs.writeFile(file, '原文');
+    const { id } = await store.openFile(window, file);
+    const url = await store.images.put(png, '图.png');
+    const image = path.join(store.images.directory, path.basename(url));
+    await fs.rename(image, image + '.bak');
+    const draft = `![图](${url})`;
+    store.update(window, id, draft, 1);
+    await assert.rejects(store.save(id), /草稿图片/);
+    assert.equal(await fs.readFile(file, 'utf8'), '原文');
+    assert.equal(store.documents.get(id)?.content, draft);
+    assert.equal(store.documents.get(id)?.dirty, true);
+    await fs.rename(image + '.bak', image);
+    await store.save(id);
+    assert.match(await fs.readFile(file, 'utf8'), /笔记\.assets\//);
+  } finally { store.dispose(); }
+});
 test('旧版 Base64 草稿恢复时转换为附件，保留代码块中的图片示例', async () => {
   const { directory, store, window } = await setup(); const embedded = `data:image/png;base64,${png.toString('base64')}`;
   const id = store.newDocument(window, `![图](${embedded})\n\n\`\`\`md\n![代码示例](${embedded})\n\`\`\``); await store.persist(); store.dispose();

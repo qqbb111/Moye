@@ -51,7 +51,8 @@ saveConflict.addEventListener('cancel', event => { event.preventDefault(); close
 let printPreview: import('./print-preview').PrintPreview | undefined;
 let library = 'outline'; let folder: FolderView | null = null;
 const slots = new Map<string, { element: HTMLElement; editor: MarkdownEditor; applying: boolean }>();
-const pendingImages = new Set<Promise<void>>();
+const pendingImages = new Map<string, Promise<boolean>>();
+const closingTabs = new Set<string>();
 let toastTimer: ReturnType<typeof setTimeout>; let renderPending = false;
 let menuOrigin: { element: HTMLElement; selection?: [number, number] } | undefined;
 let tabSignature = ''; let draggedTab: string | null = null;
@@ -101,11 +102,48 @@ function ensureEditor(doc: DocumentView) {
   }, { capture: true });
   element.addEventListener('drop', event => { const file = [...(event.dataTransfer?.files ?? [])].find(file => file.type.startsWith('image/')); if (file) { event.preventDefault(); event.stopPropagation(); queueImage(doc.id, file); } }, { capture: true });
 }
-function queueImage(id: string, file: File) { const task = pasteImage(id, file); pendingImages.add(task); void task.finally(() => pendingImages.delete(task)); }
-async function pasteImage(id: string, file: File) {
-  try { const result = await bridge.insertImage(id, { bytes: [...new Uint8Array(await file.arrayBuffer())], name: file.name || 'image.png' });
-    if (result.message) toast(result.message); if (result.url) slots.get(id)?.editor.insertImage(result.url, file.name);
-  } catch (error) { toast((error as Error).message); }
+// Serialize inserts within a document so a later, smaller paste cannot jump ahead.
+function queueImage(id: string, file?: File) {
+  if (closingTabs.has(id) && !pendingImages.has(id)) return;
+  const previous = pendingImages.get(id);
+  const task = (async () => {
+    const ok = previous ? await previous : true;
+    try {
+      if (file && file.size > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB');
+      const data = file ? { bytes: [...new Uint8Array(await file.arrayBuffer())], name: file.name || 'image.png' } : undefined;
+      const result = await bridge.insertImage(id, data);
+      if (result.message) throw new Error(result.message);
+      if (result.url) {
+        const editor = slots.get(id)?.editor;
+        if (!editor) throw new Error('原标签已关闭，请重新插入图片');
+        editor.insertImage(result.url, file?.name);
+      }
+      return ok;
+    } catch (error) {
+      toast(`图片插入失败，请重新插入。${(error as Error).message}`);
+      return false;
+    }
+  })();
+  pendingImages.set(id, task);
+  void task.then(() => { if (pendingImages.get(id) === task) pendingImages.delete(id); });
+  return task;
+}
+async function settleImages(id?: string) {
+  let ok = true;
+  while (id ? pendingImages.has(id) : pendingImages.size) {
+    const tasks = id ? [pendingImages.get(id)!] : [...pendingImages.values()];
+    if (!(await Promise.all(tasks)).every(Boolean)) ok = false;
+  }
+  return ok;
+}
+async function closeTab(id: string) {
+  if (closingTabs.has(id)) return;
+  closingTabs.add(id);
+  try {
+    if (!await settleImages(id) || !workspace.documents.some(doc => doc.id === id)) return;
+    flushAll();
+    await run(() => bridge.closeDocument(id));
+  } finally { closingTabs.delete(id); }
 }
 function applyState(next: WorkspaceUpdate) {
   const previousId = workspace?.activeId;
@@ -218,7 +256,7 @@ function renderTabs() {
   tabStrip.replaceChildren();
   for (const item of workspace.documents) {
     const tab = document.createElement('div'); tab.className = `tab ${item.id === workspace.activeId ? 'active' : ''}`; tab.role = 'tab'; tab.dataset.id = item.id; tab.id = `document-tab-${item.id}`; tab.setAttribute('aria-controls', `document-panel-${item.id}`); tab.setAttribute('aria-label', item.title); tab.setAttribute('aria-selected', String(item.id === workspace.activeId)); tab.tabIndex = item.id === workspace.activeId ? 0 : -1; tab.title = item.path ?? '本地草稿'; tab.draggable = false;
-    const label = document.createElement('span'); label.className = 'tab-label'; label.textContent = item.title + (item.dirty && item.path ? ' ●' : ''); const close = document.createElement('button'); close.className = 'tab-close'; close.tabIndex = item.id === workspace.activeId ? 0 : -1; close.innerHTML = icon('close'); close.draggable = false; close.title = `关闭 ${item.title}`; close.setAttribute('aria-label', `关闭 ${item.title}`); close.onclick = event => { event.stopPropagation(); flushAll(); void run(() => bridge.closeDocument(item.id)); };
+    const label = document.createElement('span'); label.className = 'tab-label'; label.textContent = item.title + (item.dirty && item.path ? ' ●' : ''); const close = document.createElement('button'); close.className = 'tab-close'; close.tabIndex = item.id === workspace.activeId ? 0 : -1; close.innerHTML = icon('close'); close.draggable = false; close.title = `关闭 ${item.title}`; close.setAttribute('aria-label', `关闭 ${item.title}`); close.onclick = event => { event.stopPropagation(); void closeTab(item.id); };
     let skipClick = false;
     tab.innerHTML = icon('markdown').replace('class="moye-icon"', 'class="moye-icon tab-file-icon"'); tab.append(label, close);
     tab.onclick = () => {
@@ -689,7 +727,7 @@ function openFileMenu(element: HTMLElement, x: number, y: number, keyboard: bool
   placeMenu(x, y, keyboard);
 }
 async function saveFileTarget(target: FileTarget) {
-  await Promise.allSettled([...pendingImages]);
+  if ('id' in target.reference && !await settleImages(target.reference.id)) return;
   flushAll();
   if ('id' in target.reference) { await saveDocument(target.reference.id, 'save-as'); return; }
   const file = target.reference.path;
@@ -868,9 +906,13 @@ function formatCell(action: string) {
   const next = document.createRange(); next.setStart(cell.firstChild!, result.anchor); next.setEnd(cell.firstChild!, result.head); selection!.removeAllRanges(); selection!.addRange(next); cell.dispatchEvent(new InputEvent('input', { bubbles: true })); return true;
 }
 async function execute(action: string, value?: string) {
-  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook'].includes(action)) await Promise.allSettled([...pendingImages]);
+  const target = workspace.activeId;
+  if (action === 'close-tab') { if (target) await closeTab(target); return; }
+  if (target && ['new', 'open', 'save', 'save-as', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook', 'organize-images'].includes(action)) {
+    if (!await settleImages(target) || workspace.activeId !== target) return;
+  }
   const doc = activeDocument(); const editor = activeEditor();
-  if (['new', 'open', 'save', 'save-as', 'close-tab', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook'].includes(action)) flushAll(['save', 'save-as', 'export-html', 'export-pdf', 'export-copybook'].includes(action));
+  if (['new', 'open', 'save', 'save-as', 'detach', 'new-window', 'export-html', 'export-pdf', 'export-copybook'].includes(action)) flushAll(['save', 'save-as', 'export-html', 'export-pdf', 'export-copybook'].includes(action));
   if (action === 'new') return run(() => bridge.newDocument()); if (action === 'open') return run(() => bridge.openDocuments());
   if (action === 'save' || action === 'save-as') { if (doc) return saveDocument(doc.id, action); return; }
   if (action === 'rename') {
@@ -888,7 +930,6 @@ async function execute(action: string, value?: string) {
     }
     return;
   }
-  if (action === 'close-tab') { if (doc) return run(() => bridge.closeDocument(doc.id)); return; }
   if (action === 'new-window') return run(() => bridge.newWindow()); if (action === 'detach' && doc) return run(() => bridge.detachDocument(doc.id));
   if (action === 'recent' && value) return run(() => bridge.openRecent(value));
   if (action === 'folder') {
@@ -917,7 +958,7 @@ async function execute(action: string, value?: string) {
   if (action === 'tidy-chinese') { flushAll(); editor?.action(action); editor?.focus(); return; }
   if (action === 'organize-images' && doc) { flushAll(); return run(() => bridge.organizeImages(doc.id)); }
   if (action === 'next-tab' || action === 'previous-tab') { flushAll(); const index = workspace.documents.findIndex(doc => doc.id === workspace.activeId); const next = workspace.documents[(index + (action === 'next-tab' ? 1 : -1) + workspace.documents.length) % workspace.documents.length]; if (next) return run(() => bridge.activateDocument(next.id)); return; }
-  if (action === 'insert-image' && doc && editor) { const result = await bridge.insertImage(doc.id); if (result.message) toast(result.message); if (result.url) editor.insertImage(result.url); return; }
+  if (action === 'insert-image' && doc && editor) { await queueImage(doc.id); return; }
   if ((action === 'export-pdf' || action === 'export-copybook') && doc) {
     if (!editor) return;
     const documentId = doc.id, origin = document.activeElement;
@@ -1150,7 +1191,7 @@ bridge.onPrepareClose(async token => {
   try {
     flushAll();
     for (const element of [...app.children, ...document.querySelectorAll('dialog')]) if (element instanceof HTMLElement && element.id !== 'toast') element.inert = true;
-    await Promise.allSettled([...pendingImages]);
+    if (!await settleImages()) throw new Error('图片写入失败');
     flushAll();
     await settings.flush();
     if (closeToken === token) bridge.finishClose(token, true);

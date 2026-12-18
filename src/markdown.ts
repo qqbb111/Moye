@@ -1,4 +1,5 @@
-import { unified } from 'unified';
+import { unified, type Processor } from 'unified';
+import type { Handle } from 'mdast-util-from-markdown';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -8,9 +9,22 @@ export interface MarkdownNode {
   type: string; value?: string; depth?: number; lang?: string; url?: string; alt?: string;
   checked?: boolean | null; ordered?: boolean; start?: number; align?: Array<string | null>; header?: boolean;
   identifier?: string; children?: MarkdownNode[]; arrow?: Arrow;
+  destination?: { from: number; to: number };
   position?: { start: { offset: number; line: number }; end: { offset: number; line: number } };
 }
-const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkArrows);
+// Capture the parser's exact destination, including escapes, but not <>, alt
+// text or title. Keep the standard destination string decoder on token exit.
+function destinationRanges(this: Processor) {
+  const enter: Handle = function (token) {
+    const node = this.stack.at(-1);
+    if (node?.type === 'image' || node?.type === 'definition') {
+      Object.assign(node, { destination: { from: token.start.offset, to: token.end.offset } });
+    }
+    this.buffer();
+  };
+  (this.data().fromMarkdownExtensions ??= []).push({ enter: { resourceDestinationString: enter, definitionDestinationString: enter } });
+}
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkArrows).use(destinationRanges);
 export const TABLE_WITHOUT_HEADER = '<!-- moye:table-header=off -->';
 export const startOf = (node: MarkdownNode) => node.position?.start.offset ?? 0;
 export const endOf = (node: MarkdownNode) => node.position?.end.offset ?? 0;
@@ -30,6 +44,21 @@ export function parseMarkdown(source: string): MarkdownNode {
       table.header = false;
       table.position = { start: marker.position!.start, end: table.position!.end };
       children.splice(index, 1);
+    }
+  }
+  if (source.includes('[')) {
+    const definitions = new Map<string, MarkdownNode>();
+    const references: MarkdownNode[] = [];
+    walk(ast, node => {
+      if (node.type === 'definition' && node.identifier && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
+      if (node.type === 'imageReference' || node.type === 'linkReference') references.push(node);
+    });
+    for (const reference of references) {
+      const target = definitions.get(reference.identifier!);
+      if (!target) continue;
+      reference.type = reference.type === 'imageReference' ? 'image' : 'link';
+      reference.url = target.url;
+      reference.destination = target.destination;
     }
   }
   return ast;

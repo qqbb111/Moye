@@ -1,17 +1,10 @@
-import { parseMarkdown, startOf, endOf, plainText, walk, type MarkdownNode } from './markdown';
+import { parseMarkdown, startOf, endOf, plainText, type MarkdownNode } from './markdown';
 import type { PrintSelection } from '../shared/print';
 
 // Clip the original tree, not a Markdown substring: selecting inside **bold**
 // must not turn half of its delimiters into printable text.
 export function copybookTree(source: string, selection?: PrintSelection): MarkdownNode {
   const tree = parseMarkdown(source);
-  const definitions = new Map<string, string>();
-  walk(tree, node => { if (node.type === 'definition' && node.identifier && node.url) definitions.set(node.identifier.toLowerCase(), node.url); });
-  walk(tree, node => {
-    if (node.type !== 'imageReference' && node.type !== 'linkReference') return;
-    const url = definitions.get(node.identifier?.toLowerCase() ?? '');
-    if (url) { node.type = node.type === 'imageReference' ? 'image' : 'link'; node.url = url; }
-  });
   if (!selection) return tree;
   const from = Math.max(0, selection.from), to = Math.min(source.length, selection.to);
   if (from >= to) return { type: 'root', children: [] };

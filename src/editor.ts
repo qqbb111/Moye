@@ -620,10 +620,9 @@ class BlockWidget extends WidgetType {
 function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, layouts?: ReadonlyMap<string, BlockLayout>): DecorationSet {
   if (state.field(sourceField)) return Decoration.none;
   const source = state.doc.toString(); const ranges: ReturnType<Decoration['range']>[] = [];
-  const definitions = new Map<string, string>(); const footnotes = new Map<string, string>();
+  const footnotes = new Map<string, string>();
   const orderedMarkers = new WeakMap<MarkdownNode, { number: number; width: string }>();
   walk(ast, node => {
-    if (node.type === 'definition') definitions.set(node.identifier!, node.url!);
     if (node.type === 'footnoteDefinition') footnotes.set(node.identifier!, plainText(node));
     if (node.type === 'list' && node.ordered) { const start = node.start ?? 1; const width = `${Math.max(String(start).length, String(start + (node.children?.length ?? 1) - 1).length) + 1}ch`; node.children?.forEach((item, index) => orderedMarkers.set(item, { number: start + index, width })); }
   });
@@ -634,7 +633,8 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
   const line = (from: number, cls: string, attributes?: Record<string, string>) => ranges.push(Decoration.line({ class: cls, attributes }).range(state.doc.lineAt(from).from));
   const block = (node: MarkdownNode, kind: string, always = false) => {
     const from = startOf(node), to = endOf(node); if (!always && active(from, to)) return false;
-    ranges.push(Decoration.replace({ block: true, widget: new BlockWidget({ node, from, to, source: source.slice(from, to), host, signature: kind === 'toc' ? JSON.stringify(headings(source)) : undefined }, kind, layouts?.get(`${from}:${to}:${kind}`)) }).range(from, to)); return true;
+    const signature = kind === 'toc' ? JSON.stringify(headings(ast)) : kind === 'image' ? node.url : undefined;
+    ranges.push(Decoration.replace({ block: true, widget: new BlockWidget({ node, from, to, source: source.slice(from, to), host, signature }, kind, layouts?.get(`${from}:${to}:${kind}`)) }).range(from, to)); return true;
   };
   const visit = (node: MarkdownNode, parent?: MarkdownNode) => {
     const from = startOf(node), to = endOf(node); const raw = source.slice(from, to);
@@ -702,7 +702,7 @@ function previewDecorations(state: EditorState, ast: MarkdownNode, host: Host, l
       const cls: Record<string, string> = { strong: 'md-strong', emphasis: 'md-em', delete: 'md-del', inlineCode: 'md-inline-code', link: 'md-link', linkReference: 'md-link' };
       const innerFrom = node.children?.length ? startOf(node.children[0]) : from + (/^`+/.exec(raw)?.[0].length ?? 1);
       const innerTo = node.children?.length ? endOf(node.children[node.children.length - 1]) : to - (/`+$/.exec(raw)?.[0].length ?? 1);
-      const url = node.url ?? definitions.get(node.identifier ?? ''); mark(innerFrom, innerTo, cls[node.type], url ? { 'data-href': url } : undefined);
+      const url = node.url; mark(innerFrom, innerTo, cls[node.type], url ? { 'data-href': url } : undefined);
       if (!active(from, to)) { hide(from, innerFrom); hide(innerTo, to); }
     }
     if (node.type === 'inlineMath' && !active(from, to)) { ranges.push(Decoration.replace({ widget: new InlineWidget('math', node.value ?? '', host) }).range(from, to)); return; }
@@ -1275,7 +1275,7 @@ export async function exportHTML(source: string, host: Host): Promise<string> {
     }
     return renderNode(node, host);
   }; for (const child of parseMarkdown(source).children ?? []) {
-    if (child.type === 'yaml') continue;
+    if (child.type === 'yaml' || child.type === 'definition') continue;
     if (child.type === 'code' && child.lang !== 'mermaid' && host.workbuddy?.()) {
       const value = child.value ?? ''; const pre = document.createElement('pre'); pre.className = 'wb-code'; const code = document.createElement('code');
       const colored = host.githubDark?.() ? await tokenizeGithub(value, child.lang ?? '').catch(() => null) : null;
