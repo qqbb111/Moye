@@ -62,7 +62,26 @@ async function renameWithoutOverwrite(source: string, target: string) {
     throw error;
   }
 }
-export async function atomicWrite(target: string, contents: Buffer | string) {
+interface DiskVersion { bytes: Buffer; digest: string; identity: string }
+async function diskVersion(file: string): Promise<DiskVersion | null> {
+  const handle = await fs.open(file, 'r').catch(error => { if (!missing(error)) throw error; return null; });
+  if (!handle) return null;
+  try {
+    const stat = await handle.stat({ bigint: true });
+    const bytes = await handle.readFile();
+    return { bytes, digest: hash(bytes), identity: `${stat.dev}:${stat.ino}` };
+  } finally { await handle.close(); }
+}
+
+// A save dialog or an overwrite confirmation applies only to the observed file.
+// Hold the original version through attachment work, formatting and temp-file sync.
+interface WriteGuard { expected: DiskVersion | null; sameDocument: boolean }
+function changedOnDisk(guard: WriteGuard): never {
+  if (guard.sameDocument) throw new FileConflictError();
+  throw new Error('目标文件在保存期间发生变化，未覆盖。请重新选择保存位置。');
+}
+
+export async function atomicWrite(target: string, contents: Buffer | string, guard?: WriteGuard) {
   const temporary = path.join(path.dirname(target), `.${path.basename(target)}.moye-${randomUUID()}.tmp`);
   let handle;
   try {
@@ -71,7 +90,27 @@ export async function atomicWrite(target: string, contents: Buffer | string) {
     await handle.sync();
     await handle.close(); handle = undefined;
     for (let attempt = 0; ; attempt++) {
-      try { await fs.rename(temporary, target); break; }
+      try {
+        if (guard) {
+          if (!guard.expected) {
+            // On filesystems supporting hard links, create the destination without
+            // ever replacing a file concurrently created by another writer.
+            try {
+              await fs.link(temporary, target);
+              await fs.unlink(temporary).catch(() => {});
+              break;
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+              if (code === 'EEXIST') changedOnDisk(guard);
+              if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL', 'EXDEV'].includes(code ?? '')) throw error;
+            }
+          }
+          // Check on every attempt, including after a sharing violation.
+          const current = await diskVersion(target);
+          if (current?.identity !== guard.expected?.identity || current?.digest !== guard.expected?.digest) changedOnDisk(guard);
+        }
+        await fs.rename(temporary, target); break;
+      }
       catch (error) {
         if (process.platform !== 'win32' || attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
         await delay(30 * (attempt + 1));
@@ -103,12 +142,14 @@ export class DocumentStore {
   onChanged: (edit?: { windowId: string; documentId: string; revision: number }) => void = () => {};
   onError: (message: string) => void = () => {};
   private persistTimer?: ReturnType<typeof setTimeout>;
+  private recoveryDeadline?: number;
+  private queuedSnapshot?: Promise<void>;
   private autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private writes = new Map<string, Promise<unknown>>();
   private persistence: Promise<unknown> = Promise.resolve();
   private readonly damagedRecoveryFiles = new Set<string>();
   private counter = 0;
-  constructor(readonly directory: string, private delays = { autoSave: 1200, recovery: 250 }) { this.images = new ImageAttachments(path.join(directory, 'assets'), atomicWrite); }
+  constructor(readonly directory: string, private delays: { autoSave: number; recovery: number; maxRecovery?: number } = { autoSave: 1200, recovery: 250 }) { this.images = new ImageAttachments(path.join(directory, 'assets'), atomicWrite); }
   get sessionPath() { return path.join(this.directory, 'workspace.json'); }
   async initialize() {
     await fs.mkdir(path.join(this.directory, 'backups'), { recursive: true });
@@ -241,20 +282,19 @@ export class DocumentStore {
       await this.queueWrite(`path:${pathKey(target)}`, async () => {
         const duplicate = this.findByPath(target); if (duplicate && duplicate.id !== id) throw new Error('这个文件已在其他标签页打开，请选择不同的保存位置。');
         const original = document.content; const revision = document.revision;
-        const samePath = document.path && pathKey(document.path) === pathKey(target);
+        const samePath = !!document.path && pathKey(document.path) === pathKey(target);
         document.status = 'saving'; this.onChanged();
         try {
-          let disk: Buffer | null = null;
-          try { disk = await fs.readFile(target); } catch (error) { if (!missing(error)) throw error; }
-          if (samePath && !overwrite && (!disk || hash(disk) !== document.diskHash)) throw new FileConflictError();
+          const disk = await diskVersion(target);
+          if (samePath && !overwrite && (!disk || disk.digest !== document.diskHash)) throw new FileConflictError();
           if (samePath && disk) {
             const backup = path.join(this.directory, 'backups', `${id}.md`);
-            try { await fs.writeFile(backup, disk, { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+            try { await fs.writeFile(backup, disk.bytes, { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
           }
           let content = await this.images.materialize(original, target, document.path);
           if (this.preferences.formatOnSave) content = applyEdits(content, tidyChineseMarkdown(content));
           const output = Buffer.from((document.bom ? '\uFEFF' : '') + content.replace(/\r\n/g, '\n').replace(/\n/g, document.eol), 'utf8');
-          await atomicWrite(target, output);
+          await atomicWrite(target, output, { expected: disk, sameDocument: samePath });
           document.path = target; document.title = path.basename(target); document.diskHash = hash(output);
           if (document.revision === revision && document.content === original && content !== original) { document.content = content; document.revision++; }
           document.savedContent = content; document.savedRevision = document.content === content ? document.revision : revision; document.savedAt = Date.now();
@@ -306,10 +346,11 @@ export class DocumentStore {
     if (pathKey(file) === pathKey(target)) throw new Error('请选择不同的保存位置');
     await this.queueWrite(`path:${pathKey(target)}`, async () => {
       if (this.findByPath(target)) throw new Error('这个文件已在其他标签页打开，请选择不同的保存位置。');
+      const expected = await diskVersion(target);
       const { content, eol, bom } = decode(await fs.readFile(file));
       const materialized = await this.images.materialize(content, target, file);
       const output = (bom ? '\uFEFF' : '') + materialized.replace(/\n/g, eol);
-      await atomicWrite(target, output);
+      await atomicWrite(target, output, { expected, sameDocument: false });
       this.touchRecent(target);
       this.changed();
     });
@@ -393,7 +434,12 @@ export class DocumentStore {
     }
   }
   async persist(closedWindowId?: string) {
+    this.cancelRecoveryTimer();
+    // A queued (not yet started) snapshot will see the newest revisions.
+    // Never merge across a close, which also changes document ownership.
+    if (!closedWindowId && this.queuedSnapshot) return this.queuedSnapshot;
     const task = this.persistence.catch(() => {}).then(async () => {
+      if (this.queuedSnapshot === task) this.queuedSnapshot = undefined;
       const snapshot = this.snapshot(); const now = Date.now();
       const removedIds = new Set<string>();
       if (closedWindowId) {
@@ -422,17 +468,31 @@ export class DocumentStore {
       this.onChanged();
     });
     this.persistence = task;
+    this.queuedSnapshot = closedWindowId ? undefined : task;
     try { await task; } catch (error) { this.onError(`草稿保存失败，请及时手动保存：${(error as Error).message}`); throw error; }
   }
   async flush(saveFiles = true) {
-    if (this.persistTimer) clearTimeout(this.persistTimer); this.persistTimer = undefined;
+    this.cancelRecoveryTimer();
     for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear();
     if (saveFiles && this.preferences.autoSave) await Promise.all([...this.documents.values()].filter(doc => doc.path && doc.dirty && !doc.error).map(doc => this.save(doc.id).catch(() => {})));
     await Promise.allSettled([...this.writes.values()]); await this.persist();
   }
-  dispose() { if (this.persistTimer) clearTimeout(this.persistTimer); for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear(); }
+  dispose() { this.cancelRecoveryTimer(); for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear(); }
   private requireWindow(id: string) { const window = this.windows.get(id); if (!window) throw new Error('窗口已关闭'); return window; }
   private requireDocument(windowId: string, id: string) { if (!this.requireWindow(windowId).documentIds.includes(id)) throw new Error('这个文档不属于当前窗口'); return this.documents.get(id)!; }
   private touchRecent(file: string) { this.recent = [path.resolve(file), ...this.recent.filter(item => pathKey(item) !== pathKey(file))].slice(0, 12); }
-  private changed(edit?: Parameters<DocumentStore['onChanged']>[0]) { this.onChanged(edit); if (this.persistTimer) clearTimeout(this.persistTimer); this.persistTimer = setTimeout(() => { this.persistTimer = undefined; void this.persist().catch(() => {}); }, this.delays.recovery); }
+  private cancelRecoveryTimer() {
+    clearTimeout(this.persistTimer);
+    this.persistTimer = undefined;
+    this.recoveryDeadline = undefined;
+  }
+  private changed(edit?: Parameters<DocumentStore['onChanged']>[0]) {
+    this.onChanged(edit);
+    const now = performance.now();
+    this.recoveryDeadline ??= now + (this.delays.maxRecovery ?? 2000);
+    if (this.persistTimer && now >= this.recoveryDeadline) return;
+    clearTimeout(this.persistTimer);
+    const wait = Math.min(this.delays.recovery, this.recoveryDeadline - now);
+    this.persistTimer = setTimeout(() => { void this.persist().catch(() => {}); }, wait);
+  }
 }
