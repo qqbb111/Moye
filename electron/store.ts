@@ -18,11 +18,27 @@ interface DocumentRecord extends DocumentView {
 }
 interface WindowRecord { id: string; documentIds: string[]; activeId: string | null }
 interface Snapshot { version: 1; documents: DocumentRecord[]; windows: WindowRecord[]; recent: string[]; preferences: WorkspaceView['preferences'] }
-function parseSnapshot(text: string): Snapshot {
+const minReusableText = 256 * 1024;
+interface Checkpoint {
+  documents: Map<string, DocumentRecord>;
+  hash: string;
+  stamp: string;
+  backupStamp?: string;
+  previousChanges?: string;
+}
+async function fileStamp(file: string) {
+  const s = await fs.stat(file, { bigint: true });
+  return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+}
+function parseSnapshot(text: string, base?: Snapshot): Snapshot {
   const value = JSON.parse(text) as Snapshot;
   if (value?.version !== 1 || !Array.isArray(value.documents) || !Array.isArray(value.windows)) throw new Error('恢复文件格式不正确');
+  const originals = new Map(base?.documents.map(doc => [doc.id, doc]));
   const ids = new Set<string>();
   for (const doc of value.documents) {
+    const original = originals.get(doc?.id);
+    if (original && doc.content === null) doc.content = original.content;
+    if (original && doc.savedContent === null) doc.savedContent = original.savedContent;
     if (!doc || typeof doc.id !== 'string' || ids.has(doc.id) || typeof doc.title !== 'string' || typeof doc.content !== 'string' || typeof doc.savedContent !== 'string' || doc.path !== null && typeof doc.path !== 'string' || !Number.isSafeInteger(doc.revision)) throw new Error('恢复文件中的文档不完整');
     ids.add(doc.id);
   }
@@ -144,6 +160,7 @@ export class DocumentStore {
   private persistTimer?: ReturnType<typeof setTimeout>;
   private recoveryDeadline?: number;
   private queuedSnapshot?: Promise<void>;
+  private checkpoint?: Checkpoint;
   private autoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private writes = new Map<string, Promise<unknown>>();
   private backedUp = new WeakMap<DocumentRecord, string>();
@@ -152,13 +169,25 @@ export class DocumentStore {
   private counter = 0;
   constructor(readonly directory: string, private delays: { autoSave: number; recovery: number; maxRecovery?: number } = { autoSave: 1200, recovery: 250 }) { this.images = new ImageAttachments(path.join(directory, 'assets'), atomicWrite); }
   get sessionPath() { return path.join(this.directory, 'workspace.json'); }
+  private get changesPath() { return path.join(this.directory, 'workspace.changes.json'); }
+  private async readChanges(primary: string, base: Snapshot) {
+    const digest = hash(Buffer.from(primary));
+    for (const file of [this.changesPath, this.changesPath + '.bak']) {
+      try {
+        const text = await fs.readFile(file, 'utf8');
+        if (JSON.parse(text)?.baseHash === digest) return parseSnapshot(text, base);
+      } catch (error) { if (!missing(error)) this.damagedRecoveryFiles.add(file); }
+    }
+    return base;
+  }
   async initialize() {
     await fs.mkdir(path.join(this.directory, 'backups'), { recursive: true });
     let snapshot: Snapshot | null = null;
     for (const candidate of [this.sessionPath, `${this.sessionPath}.bak`]) {
       try {
-        const parsed = parseSnapshot(await fs.readFile(candidate, 'utf8'));
-        snapshot ??= parsed;
+        const text = await fs.readFile(candidate, 'utf8');
+        const parsed = parseSnapshot(text);
+        snapshot ??= await this.readChanges(text, parsed);
       } catch (error) { if (!missing(error)) this.damagedRecoveryFiles.add(candidate); }
     }
     if (this.damagedRecoveryFiles.size) {
@@ -454,11 +483,71 @@ export class DocumentStore {
       this.damagedRecoveryFiles.delete(file);
     }
   }
-  async persist(closedWindowId?: string) {
+  // A small sidecar contains the complete current document order and metadata.
+  // Only null text fields refer to the matching immutable baseline. The full
+  // file stays readable by previous versions, and is refreshed on normal quit.
+  private async writeChanges(snapshot: Snapshot) {
+    const base = this.checkpoint;
+    if (!base) return false;
+    let reused = 0, changed = 0;
+    const documents = snapshot.documents.map(doc => {
+      const original = base.documents.get(doc.id);
+      const text = (key: 'content' | 'savedContent') => {
+        if (doc[key] === original?.[key]) { reused += doc[key].length; return null; }
+        changed += doc[key].length; return doc[key];
+      };
+      return { ...doc, content: text('content'), savedContent: text('savedContent') };
+    });
+    if (reused < minReusableText || changed > reused) return false;
+    const backup = this.sessionPath + '.bak';
+    if (await fileStamp(this.sessionPath).catch(() => '') !== base.stamp) return false;
+    if (base.backupStamp) {
+      if (await fileStamp(backup).catch(() => '') !== base.backupStamp) return false;
+    } else {
+      // Each copy of the changes must still work if one full file is lost.
+      const primary = await fs.readFile(this.sessionPath);
+      if (hash(primary) !== base.hash) return false;
+      await atomicWrite(backup, primary);
+      base.backupStamp = await fileStamp(backup);
+    }
+    const text = JSON.stringify({ ...snapshot, baseHash: base.hash, documents });
+    if (base.previousChanges) await atomicWrite(this.changesPath + '.bak', base.previousChanges);
+    await atomicWrite(this.changesPath, text);
+    base.previousChanges = text;
+    return true;
+  }
+  private async writeFull(snapshot: Snapshot) {
+    this.checkpoint = undefined;
+    let backupWritten = false;
+    const previous = await fs.readFile(this.sessionPath, 'utf8').catch(error => { if (!missing(error)) throw error; });
+    if (previous !== undefined) {
+      let base: Snapshot | undefined;
+      try { base = parseSnapshot(previous); } catch { this.damagedRecoveryFiles.add(this.sessionPath); }
+      if (base) {
+        const prior = await this.readChanges(previous, base);
+        await atomicWrite(this.sessionPath + '.bak', prior === base ? previous : JSON.stringify(prior));
+        backupWritten = true;
+      }
+    }
+    if (this.damagedRecoveryFiles.size) await this.preserveDamagedRecoveryFiles();
+    const full = JSON.stringify(snapshot);
+    await atomicWrite(this.sessionPath, full);
+    // A surviving backup can still depend on the sidecars if the primary
+    // was missing. Keep them until that backup has also been consolidated.
+    if (backupWritten) {
+      for (const file of [this.changesPath, this.changesPath + '.bak']) {
+        await fs.unlink(file).catch(error => { if (!missing(error)) this.onError('无法清理已合并的草稿记录：' + file); });
+      }
+    }
+    if (snapshot.documents.reduce((n, d) => n + d.content.length + d.savedContent.length, 0) >= minReusableText) {
+      this.checkpoint = { documents: new Map(snapshot.documents.map(d => [d.id, d])), hash: hash(Buffer.from(full)), stamp: await fileStamp(this.sessionPath) };
+    }
+  }
+  async persist(closedWindowId?: string, full = false) {
     this.cancelRecoveryTimer();
     // A queued (not yet started) snapshot will see the newest revisions.
     // Never merge across a close, which also changes document ownership.
-    if (!closedWindowId && this.queuedSnapshot) return this.queuedSnapshot;
+    if (!closedWindowId && !full && this.queuedSnapshot) return this.queuedSnapshot;
     const task = this.persistence.catch(() => {}).then(async () => {
       if (this.queuedSnapshot === task) this.queuedSnapshot = undefined;
       const snapshot = this.snapshot(); const now = Date.now();
@@ -472,15 +561,7 @@ export class DocumentStore {
       }
       snapshot.documents.forEach(doc => { doc.draftRevision = doc.revision; doc.draftSavedAt = now; });
       if (this.damagedRecoveryFiles.size) await this.preserveDamagedRecoveryFiles();
-      try {
-        const previous = await fs.readFile(this.sessionPath, 'utf8');
-        let valid = true;
-        try { parseSnapshot(previous); } catch { valid = false; }
-        if (!valid) this.damagedRecoveryFiles.add(this.sessionPath);
-        if (valid) await atomicWrite(`${this.sessionPath}.bak`, previous);
-      } catch (error) { if (!missing(error)) throw error; }
-      if (this.damagedRecoveryFiles.size) await this.preserveDamagedRecoveryFiles();
-      await atomicWrite(this.sessionPath, JSON.stringify(snapshot));
+      if (full || closedWindowId || !await this.writeChanges(snapshot)) await this.writeFull(snapshot);
       if (closedWindowId) {
         this.windows.delete(closedWindowId);
         for (const id of removedIds) this.documents.delete(id);
@@ -489,14 +570,14 @@ export class DocumentStore {
       this.onChanged();
     });
     this.persistence = task;
-    this.queuedSnapshot = closedWindowId ? undefined : task;
+    this.queuedSnapshot = closedWindowId || full ? undefined : task;
     try { await task; } catch (error) { this.onError(`草稿保存失败，请及时手动保存：${(error as Error).message}`); throw error; }
   }
   async flush(saveFiles = true) {
     this.cancelRecoveryTimer();
     for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear();
     if (saveFiles && this.preferences.autoSave) await Promise.all([...this.documents.values()].filter(doc => doc.path && doc.dirty && !doc.error).map(doc => this.save(doc.id).catch(() => {})));
-    await Promise.allSettled([...this.writes.values()]); await this.persist();
+    await Promise.allSettled([...this.writes.values()]); await this.persist(undefined, true);
   }
   dispose() { this.cancelRecoveryTimer(); for (const timer of this.autoTimers.values()) clearTimeout(timer); this.autoTimers.clear(); }
   private requireWindow(id: string) { const window = this.windows.get(id); if (!window) throw new Error('窗口已关闭'); return window; }

@@ -54,6 +54,51 @@ test('附件处理期间改写、删除或替换原文件均停止保存，另�
   assert.equal(await fs.readFile(file, 'utf8'), '编辑稿');
 });
 
+test('多标签恢复只写更改的正文，重启能合并修改，正常退出兼容完整旧格式', async t => {
+  const { store, win } = await fixture(t);
+  const large = '原文'.repeat(135000);
+  const untouched = store.newDocument(win, large);
+  const draft = store.newDocument(win, '原稿');
+  await store.flush();
+  const initial = await fs.readFile(store.sessionPath);
+  const changes = path.join(store.directory, 'workspace.changes.json');
+  store.update(win, draft, '中间版本', 1); await store.persist();
+  store.update(win, draft, '最新版本', 2); await store.persist();
+  assert.deepEqual(await fs.readFile(store.sessionPath), initial);
+  assert.ok((await fs.stat(changes)).size + (await fs.stat(changes + '.bak')).size < 10000);
+  const restart = new DocumentStore(store.directory);
+  await restart.initialize();
+  assert.equal(restart.documents.get(untouched)?.content, large);
+  assert.equal(restart.documents.get(draft)?.content, '最新版本');
+  restart.dispose();
+  await store.flush();
+  for (const file of [store.sessionPath, store.sessionPath + '.bak']) {
+    const restored = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.deepEqual(restored.documents.map((d: { content: string }) => d.content), [large, '最新版本']);
+  }
+  await assert.rejects(fs.stat(changes), { code: 'ENOENT' });
+});
+
+test('完整记录损坏时使用匹配备份，增量损坏时取上一份，不与其他工作区混用', async t => {
+  for (const problem of ['base', 'changes', 'different']) {
+    const { store, win } = await fixture(t);
+    store.newDocument(win, 'x'.repeat(300000));
+    const draft = store.newDocument(win, '原稿');
+    await store.flush();
+    store.update(win, draft, '次新', 1); await store.persist();
+    store.update(win, draft, '最新', 2); await store.persist(); store.dispose();
+    if (problem === 'different') {
+      const full = await fs.readFile(store.sessionPath, 'utf8');
+      await fs.writeFile(store.sessionPath, full.replace('原稿', '另一个工作区'));
+    } else await fs.writeFile(problem === 'base' ? store.sessionPath : path.join(store.directory, 'workspace.changes.json'), '{bad');
+    const restored = new DocumentStore(store.directory);
+    await restored.initialize();
+    assert.equal(restored.documents.get(draft)?.content, problem === 'base' ? '最新' : problem === 'changes' ? '次新' : '另一个工作区');
+    if (problem !== 'different') assert.ok(restored.recoveryNotices.length > 0);
+    await restored.flush(); restored.dispose();
+  }
+});
+
 test('同一路径仅保留最近三次打开前的原件，不清理旧版备份或其他文件', async t => {
   const { dir, store, win } = await fixture(t);
   store.setPreferences({ autoSave: false });
