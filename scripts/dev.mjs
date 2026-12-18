@@ -1,5 +1,6 @@
 import { createServer } from 'vite';
 import { build } from 'esbuild';
+import './build-font-worker.mjs';
 import { spawn } from 'node:child_process';
 import electron from 'electron';
 await build({ entryPoints: ['electron/main.ts'], outfile: 'dist-electron/main.cjs', bundle: true, platform: 'node', format: 'cjs', target: 'node22', mainFields: ['module', 'main'], external: ['electron'] });

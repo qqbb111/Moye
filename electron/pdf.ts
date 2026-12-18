@@ -5,35 +5,13 @@ import { bundledCopybookFont, requirePrintFont } from './fonts';
 import { COPYBOOK_FONT } from '../shared/print';
 import { BUNDLED_COPYBOOK_FONTS } from '../shared/copybook-fonts';
 import { layoutCopybook } from './copybook-layout';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
+import { paperFonts, paperFontURL } from './paper-fonts';
 
 interface PrintedPdf { bytes: Buffer; missingImages: number }
 interface CachedPdf extends PrintedPdf { id: string; documentId: string; title: string; path: string | null; options: PrintOptions }
 interface PrintJob { abort: AbortController; window?: BrowserWindow }
 interface Slot { epoch: number; tail: Promise<void>; value?: CachedPdf; job?: PrintJob }
 const cssString = (text: string) => '"' + text.replace(/["\\<\u0000-\u001f\u007f]/g, c => '\\' + (c.charCodeAt(0) || 0xfffd).toString(16) + ' ') + '"';
-const paperFonts = [
-  { family: 'Moye Noto Sans SC', basename: 'NotoSansSC-Variable', weight: '100 900', style: 'normal' },
-  { family: 'Moye Noto Serif SC', basename: 'NotoSerifSC-Variable', weight: '200 900', style: 'normal' },
-  { family: 'Moye Cascadia Mono', basename: 'CascadiaMono', weight: '200 700', style: 'normal' },
-  { family: 'Moye Cascadia Mono', basename: 'CascadiaMonoItalic', weight: '200 700', style: 'italic' },
-] as const;
-const paperFontData = new Map<string, Promise<string>>();
-function paperFontURL(basename: typeof paperFonts[number]['basename']) {
-  let pending = paperFontData.get(basename);
-  if (!pending) {
-    pending = (async () => {
-      const directory = path.resolve(__dirname, '../dist/assets');
-      const files = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
-      const filename = files.find(file => file.startsWith(basename + '-') && file.endsWith('.woff2'));
-      const file = filename ? path.join(directory, filename) : path.resolve(__dirname, '../assets/fonts', basename + '.woff2');
-      return `data:font/woff2;base64,${(await fs.readFile(file)).toString('base64')}`;
-    })().catch(error => { paperFontData.delete(basename); throw error; });
-    paperFontData.set(basename, pending);
-  }
-  return pending;
-}
 
 function stop(job?: PrintJob) {
   job?.abort.abort();

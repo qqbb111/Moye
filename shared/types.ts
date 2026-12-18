@@ -77,7 +77,7 @@ export interface MoyeBridge {
   listFolder(path: string): Promise<FolderEntry[]>;
   openFolderFile(path: string): Promise<ActionResult>;
   insertImage(id: string, data?: { bytes: number[]; name: string }): Promise<{ url?: string; message?: string }>;
-  exportHtml(id: string, html: string): Promise<ActionResult>;
+  exportHtml(id: string, html: string, glyphs?: string): Promise<ActionResult>;
   listSystemFonts(): Promise<SystemFontsResult>;
   previewPdf(id: string, html: string, options: PrintOptions, requestId?: string): Promise<PdfPreviewResult>;
   previewPdfFirstPage(id: string, html: string, options: PrintOptions, requestId: string): Promise<void>;

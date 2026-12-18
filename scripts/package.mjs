@@ -54,7 +54,7 @@ async function packageApp() {
     await stageFile(source, path.join('dist', file));
   }
   if (existsSync('public')) await fs.cp('public', path.join(staging, 'dist'), { recursive: true });
-  for (const file of ['dist-electron/main.cjs', 'dist-electron/preload.cjs', 'dist-electron/portable-update.ps1', 'dist-electron/windows-associations.ps1', 'THIRD_PARTY_NOTICES.txt']) await stageFile(file, file);
+  for (const file of ['dist-electron/main.cjs', 'dist-electron/preload.cjs', 'dist-electron/font-subset.cjs', 'dist-electron/node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm', 'dist-electron/portable-update.ps1', 'dist-electron/windows-associations.ps1', 'THIRD_PARTY_NOTICES.txt']) await stageFile(file, file);
   // Published older clients require this exact ZIP metadata name when updating directly to latest.
   const metadata = zipRelease ? { ...packageMetadata, name: 'typora-replica' } : packageMetadata;
   await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify(metadata));

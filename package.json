@@ -37,6 +37,7 @@
     "remark-math": "6.0.0",
     "remark-parse": "11.0.0",
     "shiki": "4.6.0",
+    "subset-font": "2.10.0",
     "unified": "11.0.5"
   },
   "devDependencies": {

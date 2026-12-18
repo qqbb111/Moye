@@ -13,6 +13,7 @@ import { VscodeThemeSync } from './vscode-theme';
 import { APP_ID, APP_NAME, isLightTheme, windowOpacity } from '../shared/branding';
 import { repairWindowsIntegration, repairWindowsShortcuts } from './windows-integration';
 import { PdfPreviews } from './pdf';
+import { paperFontCSS } from './paper-fonts';
 import { listSystemFonts } from './fonts';
 import { validatePrintOptions, printPreferences } from '../shared/print';
 import { PortableUpdates } from './portable-updates';
@@ -378,7 +379,7 @@ function registerIpc() {
       return { url: await store.images.put(bytes, name) };
     } catch (error) { return { message: (error as Error).message }; }
   });
-  handle('document:export-html', async (id, docId: string, html: string) => {
+  handle('document:export-html', async (id, docId: string, html: string, glyphs?: string) => {
     requireOwned(id, docId); if (typeof html !== 'string' || html.length > 30 * 1024 * 1024) throw new Error('无法导出此文档');
     const doc = store.documents.get(docId)!; const result = await dialog.showSaveDialog(windows.get(id)!, { title: '导出 HTML', defaultPath: (doc.path ?? doc.title).replace(documentExtension, '') + '.html', filters: [{ name: 'HTML', extensions: ['html'] }] });
     if (result.canceled || !result.filePath) throw new Error('canceled');
@@ -401,7 +402,12 @@ function registerIpc() {
       parts.push(match[0].replace(src[0], ` src="data:${mime};base64,${bytes.toString('base64')}"`));
     }
     parts.push(html.slice(cursor));
-    await atomicWrite(result.filePath, parts.join(''));
+    let output = parts.join('');
+    if (typeof glyphs === 'string') {
+      const fonts = await paperFontCSS(glyphs);
+      output = output.replace('<style>', () => '<style>' + fonts);
+    }
+    await atomicWrite(result.filePath, output);
     const owner = windows.get(id);
     if (missing && owner) notify(owner, `HTML 已导出，${missing} 张图片无法读取，已在文中标注。`);
   });

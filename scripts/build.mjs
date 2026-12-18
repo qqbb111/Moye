@@ -1,5 +1,6 @@
 import { build as viteBuild } from 'vite';
 import { build } from 'esbuild';
+import './build-font-worker.mjs';
 import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 const renderer = await viteBuild({ base: './', build: { outDir: 'dist', emptyOutDir: false, target: 'chrome130' } });

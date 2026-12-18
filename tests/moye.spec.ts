@@ -3444,8 +3444,10 @@ test('陶土纸页离线字体、标题编辑与独立 HTML 保留混排和原�
     await expect(slot.locator('.md-section-subtitle').filter({ hasText: 'Outer Bold' })).toHaveCSS('font-weight', '700');
     await expect(slot.locator('.md-section-subtitle').filter({ hasText: 'Outer Italic' })).toHaveCSS('font-style', 'italic');
     const target = path.join(directory, 'terracotta.html'); await chooseSave(application, target); await execute(page, 'export-html');
-    await expect.poll(() => fs.stat(target).then(x => x.size).catch(() => 0), { timeout: 30000 }).toBeGreaterThan(100000);
+    await expect.poll(() => fs.stat(target).then(x => x.size).catch(() => 0), { timeout: 30000 }).toBeGreaterThan(0);
     const html = await fs.readFile(target, 'utf8'); expect(html).toContain('data:font/woff2;base64,');
+    expect(html.match(/@font-face\{font-family:'Moye (?:Noto|Cascadia)[^}]+data:font\/woff2;base64,/g)).toHaveLength(4);
+    expect(Buffer.byteLength(html)).toBeLessThan(2 * 1024 * 1024);
     const opened = application.waitForEvent('window');
     await application.evaluate(({ BrowserWindow }, file) => { const preview = new BrowserWindow({ width: 700, height: 950, show: true }); void preview.loadFile(file); }, target);
     const exported = await opened;
@@ -3453,6 +3455,11 @@ test('陶土纸页离线字体、标题编辑与独立 HTML 保留混排和原�
     await expect(exported.locator('h2 .md-section-title').first()).toContainText('阅读与留白');
     await expect(exported.locator('body')).toHaveCSS('background-color', 'rgb(253, 253, 253)');
     expect(await exported.evaluate(() => document.fonts.check('16px "Moye Noto Sans SC"', '中文'))).toBe(true);
+    expect(await exported.evaluate(async () => {
+      const faces = Array.from(document.fonts).filter(face => /Moye (Noto|Cascadia)/.test(face.family));
+      await Promise.all(faces.map(face => face.load()));
+      return faces.filter(face => face.status === 'loaded').length;
+    })).toBe(4);
     expect(await exported.locator('a').first().getAttribute('href')).toBe('https://fonts.google.com/noto');
     await expect(exported.locator('.md-section-subtitle').filter({ hasText: 'Outer Bold' })).toHaveCSS('font-weight', '700');
     await expect(exported.locator('.md-section-subtitle').filter({ hasText: 'Outer Italic' })).toHaveCSS('font-style', 'italic');

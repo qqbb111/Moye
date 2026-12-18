@@ -984,7 +984,16 @@ async function execute(action: string, value?: string) {
     const colors = ['bg', 'fg', 'border', 'surface', 'muted', 'ui-accent'].map(token => `--${token}:${theme.getPropertyValue(`--${token}`).trim()}`).join(';');
     const width = workspace.preferences.readingWidth ?? 900;
     const body = await exportHTML(doc.content, { id: doc.id, media: url => media(doc.id, url), link, changed: () => {}, theme: () => exportTheme, workbuddy: () => workbuddy, githubDark: () => exportCodeTheme === 'github-dark' });
-    const extraStyle = terracotta ? (await import('./terracotta-export')).default : workbuddy ? (await import('./workbuddy-export')).default : '';
+    const extraStyle = terracotta ? (await import('./themes/terracotta-document.css?inline')).default : workbuddy ? (await import('./workbuddy-export')).default : '';
+    let glyphs: string | undefined;
+    if (terracotta) {
+      const template = document.createElement('template');
+      template.innerHTML = body;
+      const labels = [...template.content.querySelectorAll('img')].map(image => image.alt).join('');
+      // Include list markers, missing-image labels and CSS-generated numbering.
+      const text = (template.content.textContent ?? '') + labels + ' []缺少图片失0123456789.、•◦▪';
+      glyphs = [...new Set(text)].join('');
+    }
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'"><title>${doc.title.replace(/[<>&"]/g, '')}</title><style>
       :root{${colors};background:var(--bg);color:var(--fg)}
       body{font:16px/1.65 'Segoe UI','霞鹜文楷','LXGW WenKai','Microsoft YaHei UI',sans-serif;margin:0 auto;padding-block:32px 64px}
@@ -992,13 +1001,13 @@ async function execute(action: string, value?: string) {
       pre{padding:16px;background:var(--surface);white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:Consolas,'霞鹜文楷','LXGW WenKai',monospace}
       td,th{border:1px solid var(--border);padding:8px 12px;vertical-align:top}th{background:var(--surface);text-align:start}
       blockquote{border-left:4px solid var(--border);margin-left:0;padding-left:16px;color:var(--muted)}img,svg{max-width:100%;height:auto}.katex-html{display:none}math{font-size:1.1em}p{margin:1em 0}
-      ${arrowExportCSS}
+      ${body.includes('class="md-arrow"') ? arrowExportCSS : ''}
       ${extraStyle}
       body{box-sizing:border-box;width:100%;max-width:${width}px;padding-inline:clamp(16px,5vw,42px);overflow-wrap:anywhere}
       table{width:100%;margin:12px 0;border-collapse:collapse}td,th{overflow-wrap:anywhere}li>input[type=checkbox]{accent-color:var(--ui-accent);margin-inline:0 .45em}
       ${terracotta ? `body.terracotta-document{max-width:min(${width}px,944px);font-size:${exportFontSize}px}` : ''}
     </style></head><body class="${terracotta ? 'terracotta-document' : ''}">${body}</body></html>`;
-    return run(() => bridge.exportHtml(doc.id, html));
+    return run(() => bridge.exportHtml(doc.id, html, glyphs));
   }
   if (action === 'paste') { if (!document.activeElement?.closest('#editor-stage')) editor?.focus(); return run(() => bridge.paste()); }
   if (['cut', 'copy', 'paste', 'select-all'].includes(action)) {
