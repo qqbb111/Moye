@@ -98,11 +98,15 @@
   <tbody>
     <tr><td align="center" width="50%">记录</td><td align="center" width="50%"><code>workspace.json</code></td></tr>
     <tr><td align="center" width="50%">备份</td><td align="center" width="50%"><code>workspace.json.bak</code></td></tr>
+    <tr><td align="center" width="50%">大工作区的近期更改和备份</td><td align="center" width="50%"><code>workspace.changes.json</code> 和 <code>workspace.changes.json.bak</code></td></tr>
+    <tr><td align="center" width="50%">编辑前的文件备份</td><td align="center" width="50%"><code>backups</code></td></tr>
     <tr><td align="center" width="50%">图片</td><td align="center" width="50%"><code>assets</code></td></tr>
   </tbody>
 </table>
 
-粘贴或插入的图片作为附件管理，保存和另存为时携带资源。已有相对图片从文档目录及其子目录加载，目录外的图片可通过「插入图片」复制为附件。
+连续输入期间每隔约 2 秒安排草稿写入，停顿后会更快保存。正常退出时会将近期更改合并到完整记录。手动备份或迁移时请先正常关闭墨页，再复制整个恢复目录。每个文件路径保留最近 3 份不同的编辑前原件，旧版备份继续保留。
+
+粘贴或插入的图片作为附件管理，保存和另存为时携带资源。已有相对图片从文档目录及其子目录加载，目录外的图片可通过「插入图片」复制为附件。跨目录另存时，无法读取的相对图片会保留原地址并提示。如果丢失草稿图片，请恢复附件或重新插入后再保存。
 
 已保存的文件默认自动保存，也可在设置中关闭。未命名草稿、打开的标签和偏好会在本机恢复；发现磁盘文件被外部修改时，会提示处理冲突。从旧版升级时复制恢复数据并保留旧目录，新旧数据各有内容时会提示旧数据的位置。
 
