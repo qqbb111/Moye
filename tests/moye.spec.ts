@@ -1331,6 +1331,57 @@ test('长代码块连续输入保留焦点和视口，不把后续文字写到�
   } finally { await application.close(); }
 });
 
+test('代码块粘贴多屏内容后光标仍可见，撤销重做和继续输入留在原块', async () => {
+  const { application, page } = await launch();
+  const prefix = '前文。\n\n'.repeat(5) + '```cpp\n';
+  const suffix = '\n```\n\n' + '后续正文。\n\n'.repeat(100);
+  const code = current(page).getByRole('textbox', { name: '代码块编辑区' });
+  const paste = (text: string) => code.evaluate((field, text) => {
+    const data = new DataTransfer(); data.setData('text/plain', text);
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+  const check = async (expected: string) => {
+    // Wait for both the nested cursor reveal and the document's height correction.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await content(page)).toBe(prefix + expected + suffix);
+    const state = await page.evaluate(() => {
+      const outer = (window as any).__editor.active().view, field = document.activeElement;
+      if (!field?.closest('.code-content')) return null;
+      const inner = outer.constructor.findFromDOM(field), head = inner.state.selection.main.head;
+      const caret = inner.coordsAtPos(head), bounds = outer.scrollDOM.getBoundingClientRect();
+      return { head, visible: !!caret && caret.top >= bounds.top && caret.bottom <= bounds.bottom };
+    });
+    expect(state).toEqual({ head: expected.length, visible: true });
+  };
+  try {
+    const native = await application.browserWindow(page);
+    await native.evaluate(window => { window.setBounds({ width: 1000, height: 760 }); window.showInactive(); });
+    await setContent(page, prefix + suffix);
+    await page.evaluate(() => {
+      const view = (window as any).__editor.active().view;
+      view.dispatch({ selection: { anchor: view.state.doc.length }, effects: view.constructor.scrollIntoView(0) });
+    });
+    await code.click();
+    const top = () => page.evaluate(() => (window as any).__editor.active().view.scrollDOM.scrollTop);
+    const before = await top();
+    const short = '// 示例\n';
+    await paste(short); await check(short);
+    expect(Math.abs(await top() - before)).toBeLessThan(2);
+    const lines = Array.from({ length: 100 }, (_, i) => `int value_${i} = ${i};`).join('\n');
+    await paste(lines); await check(short + lines);
+    // A pending document measurement (e.g. after scrolling) must not remove
+    // the shrinking widget before the nested editor can reveal the undo caret.
+    await page.evaluate(() => {
+      const editor = (window as any).__editor;
+      editor.active().view.requestMeasure();
+      return editor.execute('undo');
+    });
+    await check(short);
+    await page.keyboard.press('Control+Shift+z'); await check(short + lines);
+    await page.keyboard.insertText(' // 继续'); await check(short + lines + ' // 继续');
+  } finally { await application.close(); }
+});
+
 test('长表格末尾续行保留新增单元格焦点及后续正文', async () => {
   const { application, page } = await launch();
   try {

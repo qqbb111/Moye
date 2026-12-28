@@ -423,7 +423,34 @@ class BlockWidget extends WidgetType {
       if (forward) leaveBlock(root, outer, true, caret.left); else focusCodeLanguage(root);
       return true;
     };
-    const extensions: Extension[] = [history(), drawSelection(), githubTokens, syntaxHighlighting(vscodeHighlightStyle), languageConfig.of([]), gutterConfig.of(numbered ? lineNumbers() : []), wrapConfig.of(wrapExtensions(wrapping)), bracketMatching(), keymap.of([{ key: 'Mod-Shift-z', run: redo }, { key: 'ArrowUp', run: view => moveOut(view, false) }, { key: 'ArrowDown', run: view => moveOut(view, true) }, indentWithTab, ...defaultKeymap, ...historyKeymap]), EditorView.contentAttributes.of({ 'aria-label': '代码块编辑区', spellcheck: 'false' }), EditorView.updateListener.of(update => { if (update.docChanged) { updateCount(update.state); github?.refresh(); commit(update.state.doc.toString()); } })];
+    const extensions: Extension[] = [
+      history(), drawSelection(), githubTokens, syntaxHighlighting(vscodeHighlightStyle), languageConfig.of([]),
+      gutterConfig.of(numbered ? lineNumbers() : []), wrapConfig.of(wrapExtensions(wrapping)), bracketMatching(),
+      keymap.of([{ key: 'Mod-Shift-z', run: redo }, { key: 'ArrowUp', run: view => moveOut(view, false) }, { key: 'ArrowDown', run: view => moveOut(view, true) }, indentWithTab, ...defaultKeymap, ...historyKeymap]),
+      EditorView.contentAttributes.of({ 'aria-label': '代码块编辑区', spellcheck: 'false' }),
+      EditorView.scrollHandler.of((inner, range) => {
+        const { from } = (root as any).context as Context;
+        // A paste or redo can put the caret beyond the old widget. Flush the
+        // pending outer layout before CodeMirror reveals it, or the document
+        // anchors on the prose below and adds the height increase a second time.
+        if (inner.lineBlockAt(range.head).bottom > outer.lineBlockAt(from).height) {
+          outer.lineBlockAtHeight(outer.scrollDOM.scrollTop);
+        }
+        return false;
+      }),
+      EditorView.updateListener.of(update => {
+        if (!update.docChanged) return;
+        updateCount(update.state);
+        github?.refresh();
+        // Conversely, undo or replacement can shrink the whole widget above
+        // the viewport. Finish the inner reveal before the outer redraw drops it.
+        if (update.heightChanged && update.transactions.some(tr => tr.scrollIntoView) &&
+            root.getBoundingClientRect().bottom <= outer.scrollDOM.getBoundingClientRect().top) {
+          update.view.coordsAtPos(update.state.selection.main.head);
+        }
+        commit(update.state.doc.toString());
+      }),
+    ];
     const code = new EditorView({ state: EditorState.create({ doc: ctx.node.value ?? '', extensions }), parent: content }); widgetEditors.set(root, code);
     github = attachGithubHighlighting(code, () => language.value);
     const setAppearance = (workbuddy: boolean, githubDark: boolean) => {
